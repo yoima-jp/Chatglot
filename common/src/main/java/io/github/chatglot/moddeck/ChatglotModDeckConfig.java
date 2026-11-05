@@ -281,6 +281,7 @@ function jsonResponse(data) {
     private static final String CAT_ANTHROPIC = "anthropic";
     private static final String CAT_TRANSLATEGEMMA = "translategemma_local";
     private static final String CAT_AZURE = "azure";
+    private static final String CAT_VOICE_CAPTIONS = "voice_captions";
     private static final String CAT_SUPPORT = "support";
 
     // Categories used only inside the advanced subcategory screen.
@@ -557,6 +558,53 @@ function jsonResponse(data) {
             stringCodec(),
             ConfigText::literal
         );
+        BooleanOption voiceCaptionsEnabled = booleanOption(
+            "voice_captions_enabled", "chatglot.config.voice.enabled", config.voiceCaptionsEnabled
+        );
+        SelectorOption<String> voiceRecognitionProvider = selectorOption(
+            "voice_recognition_provider",
+            "chatglot.config.voice.provider",
+            config.voiceRecognitionProvider,
+            List.of("local", "openai_compatible", "gemini"),
+            stringCodec(),
+            value -> ConfigText.translatable("chatglot.config.voice.provider." + value)
+        );
+        StringOption voiceLocalModelId = stringOption(
+            "voice_local_model_id", "chatglot.config.voice.local_model", config.voiceLocalModelId, 128
+        );
+        StringOption voiceSpeechLanguage = stringOption(
+            "voice_speech_language", "chatglot.config.voice.speech_language", config.voiceSpeechLanguage, 32
+        );
+        StringOption voiceApiBaseUrl = stringOption(
+            "voice_api_base_url", "chatglot.config.voice.api_base_url", config.voiceApiBaseUrl, 512
+        );
+        StringOption voiceApiKey = stringOption(
+            "voice_api_key", "chatglot.config.voice.api_key", config.voiceApiKey, 256
+        );
+        StringOption voiceApiModel = stringOption(
+            "voice_api_model", "chatglot.config.voice.api_model", config.voiceApiModel, 128
+        );
+        StringOption voiceGeminiModel = stringOption(
+            "voice_gemini_model", "chatglot.config.voice.gemini_model", config.voiceGeminiModel, 128
+        );
+        SelectorOption<String> voiceCaptionDisplay = selectorOption(
+            "voice_caption_display",
+            "chatglot.config.voice.display",
+            config.voiceCaptionDisplay,
+            List.of("above_head", "hud_only"),
+            stringCodec(),
+            value -> ConfigText.translatable("chatglot.config.voice.display." + value)
+        );
+        IntegerOption voiceCaptionDuration = integerOption(
+            "voice_caption_duration", "chatglot.config.voice.duration",
+            config.voiceCaptionDurationSeconds, 2, 20, 1
+        );
+        BooleanOption voiceShowOriginal = booleanOption(
+            "voice_show_original", "chatglot.config.voice.show_original", config.voiceShowOriginal
+        );
+        BooleanOption voiceTranslate = booleanOption(
+            "voice_translate", "chatglot.config.voice.translate", config.voiceTranslate
+        );
 
         return ConfigDefinition.builder(ChatglotConstants.MOD_ID)
             // The Mod Deck context already communicates that this is a settings screen. Keep the
@@ -588,6 +636,23 @@ function jsonResponse(data) {
                 ConfigText.translatable("chatglot.config.translation_cache_clear"),
                 () -> clearTranslationCache(runtime)
             )
+            .categoryKey(CAT_VOICE_CAPTIONS, "chatglot.config.category.voice")
+            .descriptionEntry("voice_privacy_audio_local", ConfigText.translatable("chatglot.config.voice.privacy.audio_local"))
+            .descriptionEntry("voice_privacy_audio_remote", ConfigText.translatable("chatglot.config.voice.privacy.audio_remote"))
+            .descriptionEntry("voice_privacy_transcripts", ConfigText.translatable("chatglot.config.voice.privacy.transcripts"))
+            .descriptionEntry("voice_privacy_cache", ConfigText.translatable("chatglot.config.voice.privacy.cache"))
+            .addOption(voiceCaptionsEnabled)
+            .addOption(voiceRecognitionProvider)
+            .addOption(voiceLocalModelId)
+            .addOption(voiceSpeechLanguage)
+            .addOption(voiceApiBaseUrl)
+            .addOption(voiceApiKey)
+            .addOption(voiceApiModel)
+            .addOption(voiceGeminiModel)
+            .addOption(voiceCaptionDisplay)
+            .addOption(voiceCaptionDuration)
+            .addOption(voiceShowOriginal)
+            .addOption(voiceTranslate)
             .categoryKey(CAT_GAS, "chatglot.config.category.provider.gas")
             .addOption(gasUrl)
             .buttonOption("gas_copy_script", ConfigText.translatable("chatglot.config.gas_copy_script"),
@@ -748,6 +813,9 @@ function jsonResponse(data) {
         config.sanitize();
         runtime.configManager().save();
         config = runtime.configManager().get();
+        runtime.voiceCaptionService().configure(
+            config, LanguageUtil.resolveConfiguredTargetLanguage(config.targetLanguage)
+        );
         runtime.translationCache().setMaxEntries(config.translationCacheMaxEntries);
         runtime.localBackendManager().applyConfiguredBackendPolicyAsync(config);
     }
@@ -771,6 +839,18 @@ function jsonResponse(data) {
             case "max_concurrent_translations" -> config.maxConcurrentTranslations = (Integer) draft;
             case "translation_cache_enabled" -> config.translationCacheEnabled = (Boolean) draft;
             case "translation_cache_max_entries" -> config.translationCacheMaxEntries = (Integer) draft;
+            case "voice_captions_enabled" -> config.voiceCaptionsEnabled = (Boolean) draft;
+            case "voice_recognition_provider" -> config.voiceRecognitionProvider = (String) draft;
+            case "voice_local_model_id" -> config.voiceLocalModelId = (String) draft;
+            case "voice_speech_language" -> config.voiceSpeechLanguage = (String) draft;
+            case "voice_api_base_url" -> config.voiceApiBaseUrl = (String) draft;
+            case "voice_api_key" -> config.voiceApiKey = (String) draft;
+            case "voice_api_model" -> config.voiceApiModel = (String) draft;
+            case "voice_gemini_model" -> config.voiceGeminiModel = (String) draft;
+            case "voice_caption_display" -> config.voiceCaptionDisplay = (String) draft;
+            case "voice_caption_duration" -> config.voiceCaptionDurationSeconds = (Integer) draft;
+            case "voice_show_original" -> config.voiceShowOriginal = (Boolean) draft;
+            case "voice_translate" -> config.voiceTranslate = (Boolean) draft;
             case "deepl_key" -> config.deeplApiKey = (String) draft;
             case "deepl_free" -> config.deeplUseFreeApi = (Boolean) draft;
             case "google_key" -> config.googleTranslateApiKey = (String) draft;

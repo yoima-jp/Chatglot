@@ -69,6 +69,7 @@ subprojects {
 
     repositories {
         mavenCentral()
+        maven { url = "https://maven.maxhenkel.de/repository/public" }
         maven { url = "https://maven.terraformersmc.com/releases/" }
         maven { url = "https://maven.shedaniel.me/" }
     }

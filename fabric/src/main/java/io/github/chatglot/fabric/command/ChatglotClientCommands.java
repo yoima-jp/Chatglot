@@ -41,6 +41,12 @@ public final class ChatglotClientCommands {
                     )
                     .then(ClientCommands.literal("config").executes(context -> openConfig(context.getSource())))
                     .then(ClientCommands.literal("diagnose").executes(context -> diagnose(context.getSource())))
+                    .then(ClientCommands.literal("voice")
+                        .then(ClientCommands.literal("record")
+                            .then(ClientCommands.literal("on")
+                                .executes(context -> setVoiceRecording(context.getSource(), true)))
+                            .then(ClientCommands.literal("off")
+                                .executes(context -> setVoiceRecording(context.getSource(), false)))))
                     .then(ClientCommands.literal("cache")
                         .then(ClientCommands.literal("clear").executes(context -> clearCache(context.getSource()))))
                     .then(ClientCommands.literal("save").executes(context -> saveConfig(context.getSource())))
@@ -198,5 +204,33 @@ public final class ChatglotClientCommands {
         ChatglotRuntime.get().translationCache().clear();
         source.sendFeedback(Component.translatable("chatglot.command.cache.cleared").withStyle(ChatFormatting.GRAY));
         return 1;
+    }
+
+    private static int setVoiceRecording(FabricClientCommandSource source, boolean enabled) {
+        ChatglotRuntime runtime = ChatglotRuntime.get();
+        var service = runtime.voiceCaptionService();
+        if (!enabled) {
+            service.stopRecording();
+            source.sendFeedback(Component.translatable("chatglot.voice.record.disabled").withStyle(ChatFormatting.GRAY));
+            return 1;
+        }
+        Minecraft client = Minecraft.getInstance();
+        if (client.level == null || client.player == null) {
+            source.sendFeedback(Component.translatable("chatglot.voice.record.world_required").withStyle(ChatFormatting.YELLOW));
+            return 0;
+        }
+        try {
+            java.nio.file.Path folder = service.startRecording();
+            source.sendFeedback(Component.translatable(
+                "chatglot.voice.record.enabled", folder.toAbsolutePath().toString()
+            ).withStyle(ChatFormatting.RED));
+            return 1;
+        } catch (java.io.IOException error) {
+            LOGGER.warn("Could not enable voice recording", error);
+            source.sendFeedback(Component.translatable(
+                "chatglot.voice.record.error", error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()
+            ).withStyle(ChatFormatting.RED));
+            return 0;
+        }
     }
 }

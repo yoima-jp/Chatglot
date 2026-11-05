@@ -49,7 +49,57 @@ The project focuses on practical choice and transparency:
 - In a written book or lectern, press `G` or `Translate` to translate the current page only. The button sits below the vanilla menu row; page changes never start a request on their own. The button can be hidden in settings while `G` remains available.
 - In a writable book, use `Translate` to translate the current page. `G` remains available for typing, and the editor is disabled while translated text is shown. Translation never changes the book's page contents; hiding the shared button option disables translation for writable books.
 - In the chat input, choose an outgoing language and translate your draft to preview it. Apply the preview with `Tab` or a click; the incoming-chat target language remains separate.
+- Optional voice captions transcribe and translate other players' Simple Voice Chat speech, above the speaker or in a HUD feed.
+- Voice captions run on your client; the server does not need Chatglot.
 ![Config GUI](https://cdn.modrinth.com/data/cached_images/166cb33a9ad36001e34402412d0574044f5cdefd.jpeg)
+---
+
+## Voice captions (Simple Voice Chat)
+
+Voice captions are **off by default**. When enabled, Chatglot transcribes speech from other players over Simple Voice Chat and translates it with your selected translation provider. Captions appear above a visible speaker; group or non-positional audio and speakers outside your view use the HUD feed.
+
+### Requirements
+
+- [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) on your client and a Simple Voice Chat server, as required by the voice chat mod. Chatglot requires Simple Voice Chat `2.6.19` or later.
+- Chatglot is client-side; other players and the server do not need Chatglot.
+- Local recognition's bundled native runtime supports Windows x64, macOS x64/arm64, and Linux x64/arm64.
+
+### Speech recognition
+
+Choose a recognition provider in the **Voice captions** settings category. **Local engine** is the default provider and runs on your PC using the bundled sherpa-onnx runtime. Model files are not bundled or fetched automatically: select a model and click **Download** (or explicitly install it with the command below). Whisper Base is the recommended starting model, but the app does not preselect a local model.
+
+The table uses each model's automatic-language mode where available. Download sizes are approximate; speed is the median decode time for a six-second clip, and RSS is process memory after the benchmark run.
+
+| Model | Download | Languages | Six-second decode / RTF; RSS after run | Guidance |
+|---|---:|---|---|---|
+| Whisper Tiny | ~104 MB | Multilingual; nine benchmark languages | 0.82 s / 0.105; 557 MiB | Fast and light, with lower transcription accuracy. |
+| Whisper Base (**recommended default choice**) | ~161 MB | Multilingual; nine benchmark languages | 0.67 s / 0.138; 682 MiB | Best balance; automatic language ID was German and Portuguese 7/8, and 8/8 for the other seven tested languages. |
+| Whisper Small | ~375 MB | Multilingual; nine benchmark languages | 2.09 s / 0.390; 1,171 MiB | Best tested Whisper accuracy, with higher memory use and latency. |
+| SenseVoice Small | ~240 MB | Chinese, English, Japanese, Korean, Cantonese | 0.28 s / 0.048; 578 MiB | Very fast for supported languages; its results on the other tested languages were poor. |
+| Omnilingual 300M | ~328 MB | 1,600+ languages | 2.56 s / 0.424; 844 MiB | Broad coverage, but slower and without language IDs or punctuation. |
+
+These are FLEURS results using eight clips per language after a simulated Simple Voice Chat Opus encode/decode, measured on a desktop CPU. They were not measured under Minecraft load; see the [full benchmark results](docs/voice-bench-results.md).
+
+- **OpenAI-compatible API** sends audio to an OpenAI-compatible transcription endpoint such as OpenAI, Groq, or a self-hosted service. Configure the base URL, model, and speech API key. If the speech key is blank and the base URL is OpenAI's default, Chatglot uses your existing OpenAI API key.
+- **Gemini API** uses your configured Gemini API key and speech model.
+- **Speech language** defaults to `auto`; you can enter a language code as a hint.
+
+The **Caption display** setting chooses **Above player** or **HUD only**. Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
+
+Captions are produced after a speaker pauses, not word by word. Accuracy varies with microphone quality, slang, and names. Local models use CPU and RAM while processing; a rare native speech-engine crash could close Minecraft.
+
+### Commands and recordings
+
+- `/chatglot voice model list`
+- `/chatglot voice model install <id>`
+- `/chatglot voice model delete <id>`
+- `/chatglot voice record on|off`
+- Voice status in `/chatglot diagnose`
+
+`/chatglot voice record on` saves each incoming utterance as a WAV file in `<Minecraft game directory>/chatglot/voice-recordings/`; `off` stops recording. Recording stops after 250 WAV files or 256 MiB total. These saved files stay on your PC and are never uploaded by the recording feature; a selected API recognition provider may separately receive audio for transcription.
+
+The bundled sherpa-onnx runtime and model attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ---
 
 ## Translation Providers
@@ -154,6 +204,13 @@ Shared settings are stored locally on your PC. They are not uploaded anywhere ju
 ---
 
 ## Privacy Notice — External Data Transmission
+
+Voice captions add a separate audio and transcript flow:
+
+- **Local recognition** keeps other players' voice audio on this PC. Model files are fetched from Hugging Face or GitHub only after you choose **Download** or run the explicit install command.
+- **OpenAI-compatible and Gemini recognition** send other players' voice audio to the selected transcription service. Muted audio (volume 0) and audio outside Simple Voice Chat range are never processed.
+- When **Translate captions** is enabled and translation is needed, the transcript goes to your selected translation provider. The default Google web translator is external, even with local recognition.
+- When translation caching is enabled, caption transcripts and translations are stored in the existing local translation cache. Debug WAV recordings stay on your PC and are never uploaded by the recording feature; API recognition may separately send that audio for transcription.
 
 **This mod sends chat text to external translation services.** The destination depends on the provider you select.
 

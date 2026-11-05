@@ -5,6 +5,7 @@ import io.github.chatglot.client.ChatOutput;
 import io.github.chatglot.client.TranslationErrorDisplayLimiter;
 import io.github.chatglot.client.TranslationErrorMessages;
 import io.github.chatglot.config.ChatglotConfig;
+import io.github.chatglot.fabric.voice.VoiceCaptionRenderer;
 import io.github.chatglot.voice.VoiceCaption;
 import io.github.chatglot.voice.VoiceCaptionNotice;
 import io.github.chatglot.voice.VoiceCaptionService;
@@ -27,7 +28,6 @@ public final class VoiceCaptionController {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/VoiceCaptions");
     private static final int MAX_VISIBLE_ROWS = 6;
     private static final int MAX_CAPTIONS = 24;
-    private static final float FADE_MILLIS = 900.0F;
 
     private final TranslationErrorDisplayLimiter errorLimiter = new TranslationErrorDisplayLimiter();
 
@@ -88,6 +88,9 @@ public final class VoiceCaptionController {
         if (client.level == null || client.player == null || client.gui.screen() != null) {
             return;
         }
+        if (client.gui.hud.isHidden()) {
+            return;
+        }
         ChatglotConfig config = ChatglotRuntime.get().configManager().get();
         if (!config.enabled || !config.voiceCaptionsEnabled) {
             return;
@@ -107,11 +110,14 @@ public final class VoiceCaptionController {
         }
 
         for (VoiceCaption caption : service.captions().recent(MAX_CAPTIONS)) {
-            long age = now - caption.createdAtMillis();
-            if (age < 0 || age >= durationMillis) {
+            if (!VoiceCaptionRenderer.isActive(caption, now, durationMillis)) {
                 continue;
             }
-            int alpha = (int) (255.0F * Math.min(1.0F, (durationMillis - age) / FADE_MILLIS));
+            if (VoiceCaptionRenderer.isAboveHead(config) && caption.entityId() != null
+                && VoiceCaptionRenderer.wasRenderedRecently(caption.entityId(), now)) {
+                continue;
+            }
+            int alpha = VoiceCaptionRenderer.alpha(caption, now, durationMillis);
             String label = caption.speakerLabel();
             if (VoiceSpeaker.UNKNOWN_LABEL.equals(label)) {
                 label = Component.translatable("chatglot.voice.speaker.unknown").getString();

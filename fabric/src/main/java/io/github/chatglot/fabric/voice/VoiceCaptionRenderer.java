@@ -25,7 +25,6 @@ import net.minecraft.world.entity.EntityAttachment;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
 
 public final class VoiceCaptionRenderer {
     private static final int MAX_LINES = 3;
@@ -124,19 +123,18 @@ public final class VoiceCaptionRenderer {
         if (lines.isEmpty()) {
             return;
         }
-
         Vec3 attachment = data.nameTagAttachment();
         poseStack.pushPose();
         float textHeight = lines.size() * font.lineHeight * EntityRenderer.NAMETAG_SCALE;
         float nameTagRise = font.lineHeight * 1.15F * EntityRenderer.NAMETAG_SCALE;
         poseStack.translate(
             attachment.x(),
-            attachment.y() + nameTagRise + NAME_TAG_GAP + textHeight,
+            attachment.y() + 0.5F + nameTagRise + NAME_TAG_GAP + textHeight,
             attachment.z()
         );
-        poseStack.mulPose(new Matrix4f().rotation(camera.orientation));
+        poseStack.rotate(camera.orientation);
         poseStack.scale(
-            -EntityRenderer.NAMETAG_SCALE,
+            EntityRenderer.NAMETAG_SCALE,
             -EntityRenderer.NAMETAG_SCALE,
             EntityRenderer.NAMETAG_SCALE
         );

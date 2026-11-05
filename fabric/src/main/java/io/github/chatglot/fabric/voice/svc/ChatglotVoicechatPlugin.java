@@ -19,7 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -128,7 +128,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
         }
 
         VolumeConfigAccessor volumeConfig = api.getVolumeConfig();
-        Player speakerPlayer = null;
+        Entity speakerEntity = null;
         if (kind == VoiceSpeaker.Kind.ENTITY) {
             if (entityId == null || volumeConfig.getVolume(entityId) <= 0.0D) {
                 captions.discardChannel(channelId.toString());
@@ -139,8 +139,8 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
                 captions.discardChannel(channelId.toString());
                 return;
             }
-            speakerPlayer = client.level.getPlayerByUUID(entityId);
-            if (speakerPlayer == null || !withinRange(client.getCameraEntity().getEyePosition(), speakerPlayer.getEyePosition(), distance)) {
+            speakerEntity = client.level.getEntity(entityId);
+            if (speakerEntity == null || !withinRange(client.getCameraEntity().getEyePosition(), speakerEntity.getEyePosition(), distance)) {
                 captions.discardChannel(channelId.toString());
                 return;
             }
@@ -177,7 +177,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
             captions.discardChannel(channelId.toString());
             return;
         }
-        String label = speakerPlayer == null ? "Unknown speaker" : speakerPlayer.getName().getString();
+        String label = speakerEntity == null ? "Unknown speaker" : speakerEntity.getName().getString();
         VoiceSpeaker speaker = new VoiceSpeaker(channelId.toString(), entityId, kind, label);
         captions.submitFrame(config, speaker, audio);
     }

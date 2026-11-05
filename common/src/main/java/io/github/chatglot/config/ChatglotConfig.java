@@ -19,6 +19,8 @@ public class ChatglotConfig {
     public static final String OPENAI_COMPATIBLE_PROTOCOL_OPEN_RESPONSES = "openresponses";
     public static final String OPENAI_COMPATIBLE_PROTOCOL_CHAT_COMPLETIONS = "chat_completions";
     public static final String GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
+    public static final String VOICE_API_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+    public static final String VOICE_API_DEFAULT_MODEL = "gpt-4o-mini-transcribe";
     public static final String ANTHROPIC_DEFAULT_MODEL = "claude-haiku-4-5";
     public static final String AZURE_TRANSLATOR_DEFAULT_ENDPOINT = "https://api.cognitive.microsofttranslator.com";
     public static final int LOCAL_BACKEND_DEFAULT_PORT = 17870;
@@ -71,6 +73,19 @@ public class ChatglotConfig {
 
     public String geminiApiKey = "";
     public String geminiModel = GEMINI_DEFAULT_MODEL;
+
+    public boolean voiceCaptionsEnabled = false;
+    public String voiceRecognitionProvider = "local";
+    public String voiceLocalModelId = "";
+    public String voiceSpeechLanguage = "auto";
+    public String voiceApiBaseUrl = VOICE_API_DEFAULT_BASE_URL;
+    public String voiceApiKey = "";
+    public String voiceApiModel = VOICE_API_DEFAULT_MODEL;
+    public String voiceGeminiModel = GEMINI_DEFAULT_MODEL;
+    public String voiceCaptionDisplay = "above_head";
+    public int voiceCaptionDurationSeconds = 6;
+    public boolean voiceShowOriginal = true;
+    public boolean voiceTranslate = true;
 
     public String anthropicApiKey = "";
     public String anthropicModel = ANTHROPIC_DEFAULT_MODEL;
@@ -129,6 +144,18 @@ public class ChatglotConfig {
         copy.openaiCompatibleModel = openaiCompatibleModel;
         copy.geminiApiKey = geminiApiKey;
         copy.geminiModel = geminiModel;
+        copy.voiceCaptionsEnabled = voiceCaptionsEnabled;
+        copy.voiceRecognitionProvider = voiceRecognitionProvider;
+        copy.voiceLocalModelId = voiceLocalModelId;
+        copy.voiceSpeechLanguage = voiceSpeechLanguage;
+        copy.voiceApiBaseUrl = voiceApiBaseUrl;
+        copy.voiceApiKey = voiceApiKey;
+        copy.voiceApiModel = voiceApiModel;
+        copy.voiceGeminiModel = voiceGeminiModel;
+        copy.voiceCaptionDisplay = voiceCaptionDisplay;
+        copy.voiceCaptionDurationSeconds = voiceCaptionDurationSeconds;
+        copy.voiceShowOriginal = voiceShowOriginal;
+        copy.voiceTranslate = voiceTranslate;
         copy.anthropicApiKey = anthropicApiKey;
         copy.anthropicModel = anthropicModel;
         copy.azureTranslatorApiKey = azureTranslatorApiKey;
@@ -187,6 +214,18 @@ public class ChatglotConfig {
         openaiCompatibleModel = other.openaiCompatibleModel;
         geminiApiKey = other.geminiApiKey;
         geminiModel = other.geminiModel;
+        voiceCaptionsEnabled = other.voiceCaptionsEnabled;
+        voiceRecognitionProvider = other.voiceRecognitionProvider;
+        voiceLocalModelId = other.voiceLocalModelId;
+        voiceSpeechLanguage = other.voiceSpeechLanguage;
+        voiceApiBaseUrl = other.voiceApiBaseUrl;
+        voiceApiKey = other.voiceApiKey;
+        voiceApiModel = other.voiceApiModel;
+        voiceGeminiModel = other.voiceGeminiModel;
+        voiceCaptionDisplay = other.voiceCaptionDisplay;
+        voiceCaptionDurationSeconds = other.voiceCaptionDurationSeconds;
+        voiceShowOriginal = other.voiceShowOriginal;
+        voiceTranslate = other.voiceTranslate;
         anthropicApiKey = other.anthropicApiKey;
         anthropicModel = other.anthropicModel;
         azureTranslatorApiKey = other.azureTranslatorApiKey;
@@ -363,6 +402,49 @@ public class ChatglotConfig {
             geminiModel = GEMINI_DEFAULT_MODEL;
         }
         geminiModel = geminiModel.trim();
+
+        if (voiceRecognitionProvider == null) {
+            voiceRecognitionProvider = "local";
+        }
+        voiceRecognitionProvider = switch (voiceRecognitionProvider.trim().toLowerCase(Locale.ROOT)) {
+            case "openai_compatible", "gemini" -> voiceRecognitionProvider.trim().toLowerCase(Locale.ROOT);
+            default -> "local";
+        };
+        if (voiceLocalModelId == null) {
+            voiceLocalModelId = "";
+        }
+        voiceLocalModelId = voiceLocalModelId.trim();
+        if (voiceSpeechLanguage == null || voiceSpeechLanguage.isBlank()) {
+            voiceSpeechLanguage = "auto";
+        }
+        voiceSpeechLanguage = voiceSpeechLanguage.trim().toLowerCase(Locale.ROOT);
+        if (!"auto".equals(voiceSpeechLanguage) && !voiceSpeechLanguage.matches("[a-z]{2,3}([-_][a-zA-Z0-9]{2,8})?")) {
+            voiceSpeechLanguage = "auto";
+        }
+        if (voiceApiBaseUrl == null || voiceApiBaseUrl.isBlank()) {
+            voiceApiBaseUrl = VOICE_API_DEFAULT_BASE_URL;
+        }
+        voiceApiBaseUrl = voiceApiBaseUrl.trim().replaceAll("/+$", "");
+        if (voiceApiKey == null) {
+            voiceApiKey = "";
+        }
+        voiceApiKey = voiceApiKey.trim();
+        if (voiceApiModel == null || voiceApiModel.isBlank()) {
+            voiceApiModel = VOICE_API_DEFAULT_MODEL;
+        }
+        voiceApiModel = voiceApiModel.trim();
+        if (voiceGeminiModel == null || voiceGeminiModel.isBlank()) {
+            voiceGeminiModel = GEMINI_DEFAULT_MODEL;
+        }
+        voiceGeminiModel = voiceGeminiModel.trim();
+        if (voiceCaptionDisplay == null) {
+            voiceCaptionDisplay = "above_head";
+        }
+        voiceCaptionDisplay = switch (voiceCaptionDisplay.trim().toLowerCase(Locale.ROOT)) {
+            case "hud_only" -> "hud_only";
+            default -> "above_head";
+        };
+        voiceCaptionDurationSeconds = Math.max(2, Math.min(20, voiceCaptionDurationSeconds));
 
         if (anthropicApiKey == null) {
             anthropicApiKey = "";

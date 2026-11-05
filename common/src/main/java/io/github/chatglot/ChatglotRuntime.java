@@ -9,6 +9,7 @@ import io.github.chatglot.translation.TranslationCache;
 import io.github.chatglot.translation.TranslationCircuitBreaker;
 import io.github.chatglot.translation.TranslationProviderRegistry;
 import io.github.chatglot.translation.TranslationRequestStore;
+import io.github.chatglot.voice.VoiceCaptionService;
 import io.github.chatglot.translation.provider.AnthropicTranslationProvider;
 import io.github.chatglot.translation.provider.AzureTranslatorTranslationProvider;
 import io.github.chatglot.translation.provider.CodexTranslationProvider;
@@ -42,6 +43,7 @@ public final class ChatglotRuntime {
     private final OpenAiModelCatalogService openAiModelCatalogService;
     private final GeminiModelCatalogService geminiModelCatalogService;
     private final AnthropicModelCatalogService anthropicModelCatalogService;
+    private final VoiceCaptionService voiceCaptionService;
 
     private ChatglotRuntime(Path configDir, Path gameDir) {
         this.configDir = configDir;
@@ -78,6 +80,7 @@ public final class ChatglotRuntime {
             translationCache
         );
         this.languageDetectorService = new LanguageDetectorService();
+        this.voiceCaptionService = new VoiceCaptionService(configManager, translationService, languageDetectorService, gameDir);
         this.requestStore = new TranslationRequestStore();
     }
 
@@ -99,6 +102,7 @@ public final class ChatglotRuntime {
     }
 
     public void shutdown() {
+        voiceCaptionService.shutdown();
         translationService.shutdown();
         localBackendManager.stopManagedBackend(configManager.get());
     }
@@ -153,5 +157,9 @@ public final class ChatglotRuntime {
 
     public AnthropicModelCatalogService anthropicModelCatalogService() {
         return anthropicModelCatalogService;
+    }
+
+    public VoiceCaptionService voiceCaptionService() {
+        return voiceCaptionService;
     }
 }

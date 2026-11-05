@@ -21,6 +21,9 @@
     ],
     "modmenu": [
       "io.github.chatglot.fabric.config.ChatglotModMenuIntegration"
+    ],
+    "voicechat": [
+      "io.github.chatglot.fabric.voice.svc.ChatglotVoicechatPlugin"
     ]
   },
   "mixins": [
@@ -34,6 +37,10 @@
     "moddeck": ">=${moddeck_version}"
   },
   "suggests": {
-    "modmenu": "*"
+    "modmenu": "*",
+    "voicechat": "*"
+  },
+  "breaks": {
+    "voicechat": "<2.6.19"
   }
 }

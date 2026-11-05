@@ -40,6 +40,7 @@ public final class ChatglotFabricClient implements ClientModInitializer {
         ChatglotClientCommands.register();
         registerKeyBinding();
         KeyMapping translateSurfaceKey = SignTranslationController.register(CHATGLOT_CATEGORY);
+        VoiceCaptionController.register();
         BookTranslationController.register(translateSurfaceKey);
         ChatInputTranslationController.register();
         registerLifecycleHooks();

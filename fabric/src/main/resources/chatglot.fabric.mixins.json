@@ -7,7 +7,8 @@
     "BookViewScreenAccessor",
     "BookViewScreenMixin",
     "ChatScreenAccessor",
-    "ChatScreenMixin"
+    "ChatScreenMixin",
+    "AvatarRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

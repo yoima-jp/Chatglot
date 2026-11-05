@@ -123,6 +123,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
             throw new LinkageError("Simple Voice Chat does not expose voice_chat_volume through its API");
         }
         if (clientConfig.getDouble(GLOBAL_VOLUME_KEY, 1.0D) <= 0.0D) {
+            captions.recordMutedAudioFrame();
             captions.discardChannel(channelId.toString());
             return;
         }
@@ -130,7 +131,12 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
         VolumeConfigAccessor volumeConfig = api.getVolumeConfig();
         Entity speakerEntity = null;
         if (kind == VoiceSpeaker.Kind.ENTITY) {
-            if (entityId == null || volumeConfig.getVolume(entityId) <= 0.0D) {
+            if (entityId == null) {
+                captions.discardChannel(channelId.toString());
+                return;
+            }
+            if (volumeConfig.getVolume(entityId) <= 0.0D) {
+                captions.recordMutedAudioFrame();
                 captions.discardChannel(channelId.toString());
                 return;
             }
@@ -141,6 +147,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
             }
             speakerEntity = client.level.getEntity(entityId);
             if (speakerEntity == null || !withinRange(client.getCameraEntity().getEyePosition(), speakerEntity.getEyePosition(), distance)) {
+                captions.recordOutOfRangeAudioFrame();
                 captions.discardChannel(channelId.toString());
                 return;
             }
@@ -151,12 +158,14 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
                 return;
             }
             if (volumeConfig.getCategoryVolume(category.category) <= 0.0D) {
+                captions.recordMutedAudioFrame();
                 captions.discardChannel(channelId.toString());
                 return;
             }
             Minecraft client = Minecraft.getInstance();
             if (position == null || client.getCameraEntity() == null
                 || !withinRange(client.getCameraEntity().getEyePosition(), position.getX(), position.getY(), position.getZ(), distance)) {
+                captions.recordOutOfRangeAudioFrame();
                 captions.discardChannel(channelId.toString());
                 return;
             }
@@ -167,6 +176,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
                 return;
             }
             if (volumeConfig.getCategoryVolume(category.category) <= 0.0D) {
+                captions.recordMutedAudioFrame();
                 captions.discardChannel(channelId.toString());
                 return;
             }

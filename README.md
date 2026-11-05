@@ -66,7 +66,7 @@ Voice captions are **off by default**. When enabled, Chatglot transcribes speech
 
 ### Speech recognition
 
-Choose a recognition provider in the **Voice captions** settings category. **Local engine** is the default provider and runs on your PC using the bundled sherpa-onnx runtime. Model files are not bundled or fetched automatically: select a model and click **Download** (or explicitly install it with the command below). Whisper Base is the recommended starting model, but the app does not preselect a local model.
+Choose a recognition provider in the **Voice captions** settings category. **Local engine** is the default provider and runs on your PC using the bundled sherpa-onnx runtime. Model files are not bundled or fetched automatically: select a model and click **Download** (or explicitly install it with the command below). Whisper Base is selected by default as the recommended model; it is still downloaded only after you click **Download**.
 
 The table uses each model's automatic-language mode where available. Download sizes are approximate; speed is the median decode time for a six-second clip, and RSS is process memory after the benchmark run.
 
@@ -94,7 +94,7 @@ Captions are produced after a speaker pauses, not word by word. Accuracy varies 
 - `/chatglot voice model install <id>`
 - `/chatglot voice model delete <id>`
 - `/chatglot voice record on|off`
-- Voice status in `/chatglot diagnose`
+- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped). API keys are never printed.
 
 `/chatglot voice record on` saves each incoming utterance as a WAV file in `<Minecraft game directory>/chatglot/voice-recordings/`; `off` stops recording. Recording stops after 250 WAV files or 256 MiB total. These saved files stay on your PC and are never uploaded by the recording feature; a selected API recognition provider may separately receive audio for transcription.
 

@@ -96,7 +96,9 @@ class AudioSegmenterTest {
         short[] pcm = new short[960];
         int absoluteStart = frameIndex * pcm.length;
         for (int index = 0; index < pcm.length; index++) {
-            pcm[index] = (short) Math.round(5_000 * Math.sin(2.0 * Math.PI * 440 * (absoluteStart + index) / 48_000));
+            double time = (absoluteStart + index) / 48_000.0;
+            double envelope = 0.35 + 0.65 * Math.abs(Math.sin(2.0 * Math.PI * 3.5 * time));
+            pcm[index] = (short) Math.round(5_000 * envelope * Math.sin(2.0 * Math.PI * 440 * time));
         }
         return pcm;
     }

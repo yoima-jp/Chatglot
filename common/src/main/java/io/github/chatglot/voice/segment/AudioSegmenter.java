@@ -12,10 +12,8 @@ public final class AudioSegmenter {
     public static final long GAP_TIMEOUT_NANOS = 600_000_000L;
     public static final int MAX_UTTERANCE_MILLIS = 15_000;
     public static final int SAMPLE_RATE_16K = 16_000;
-    public static final int VOICED_MINIMUM_MILLIS = 250;
     private static final int INPUT_RATE = 48_000;
     private static final int MAX_INPUT_SAMPLES = INPUT_RATE * MAX_UTTERANCE_MILLIS / 1_000;
-    private static final int VAD_FRAME_SAMPLES = SAMPLE_RATE_16K / 50;
 
     private final SpeechActivityDetector activityDetector;
     private final Map<String, ChannelBuffer> channels = new HashMap<>();
@@ -88,26 +86,9 @@ public final class AudioSegmenter {
     private void addIfSpeech(List<VoiceUtterance> completed, ChannelBuffer buffer) {
         short[] input = buffer.samples.toShortArray();
         short[] downsampled = PcmResampler.downsample48kTo16k(input);
-        int firstVoicedFrame = -1;
-        int lastVoicedFrame = -1;
-        int voicedSamples = 0;
-        for (int offset = 0; offset < downsampled.length; offset += VAD_FRAME_SAMPLES) {
-            int frameLength = Math.min(VAD_FRAME_SAMPLES, downsampled.length - offset);
-            if (activityDetector.isVoiced(downsampled, offset, frameLength)) {
-                if (firstVoicedFrame < 0) {
-                    firstVoicedFrame = offset;
-                }
-                lastVoicedFrame = offset + frameLength;
-                voicedSamples += frameLength;
-            }
-        }
-        if (firstVoicedFrame < 0 || voicedSamples < SAMPLE_RATE_16K * VOICED_MINIMUM_MILLIS / 1_000) {
-            return;
-        }
-        int end = Math.min(downsampled.length, lastVoicedFrame);
-        short[] trimmed = new short[end - firstVoicedFrame];
-        System.arraycopy(downsampled, firstVoicedFrame, trimmed, 0, trimmed.length);
-        completed.add(new VoiceUtterance(buffer.speaker, trimmed, "", System.currentTimeMillis()));
+        SpeechAudioProcessor.process(downsampled, activityDetector).ifPresent(processed ->
+            completed.add(new VoiceUtterance(buffer.speaker, processed, "", System.currentTimeMillis()))
+        );
     }
 
     private static final class ChannelBuffer {

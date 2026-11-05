@@ -1,0 +1,75 @@
+package io.github.chatglot.voice.segment;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+class SpeechAudioProcessorTest {
+    @Test
+    void acceptsQuietAndLoudSpeechAndTrimsLeadingAndTrailingSilence() {
+        for (int peak : new int[] {27, 24_800}) {
+            short[] speech = speechWithSilence(peak);
+
+            Optional<short[]> processed = SpeechAudioProcessor.process(speech);
+
+            assertTrue(processed.isPresent(), "speech peak " + peak);
+            assertEquals(4_800, processed.get().length);
+            assertTrue(rms(processed.get()) > 2_500.0);
+            assertTrue(peak(processed.get()) <= Short.MAX_VALUE);
+        }
+    }
+
+    @Test
+    void rejectsSilenceSteadyFanLikeNoiseAndShortClicks() {
+        assertFalse(SpeechAudioProcessor.process(new short[16_000]).isPresent());
+
+        short[] steadyNoise = new short[16_000];
+        for (int index = 0; index < steadyNoise.length; index++) {
+            steadyNoise[index] = (short) Math.round(800 * Math.sin(2.0 * Math.PI * 50 * index / 16_000.0));
+        }
+        assertFalse(SpeechAudioProcessor.process(steadyNoise).isPresent());
+
+        short[] click = new short[16_000];
+        for (int index = 0; index < 480; index++) {
+            click[4_000 + index] = (short) (index % 2 == 0 ? 8_000 : -8_000);
+        }
+        assertFalse(SpeechAudioProcessor.process(click).isPresent());
+    }
+
+    @Test
+    void keepsAThreeHundredMillisecondVoicedReply() {
+        assertTrue(SpeechAudioProcessor.process(speechWithSilence(5_000)).isPresent());
+    }
+
+    private static short[] speechWithSilence(int peak) {
+        int padding = 4_800;
+        short[] samples = new short[padding * 2 + 4_800];
+        for (int index = 0; index < 4_800; index++) {
+            double time = index / 16_000.0;
+            double envelope = 0.35 + 0.65 * Math.abs(Math.sin(2.0 * Math.PI * 3.5 * time));
+            samples[padding + index] = (short) Math.round(
+                peak * envelope * Math.sin(2.0 * Math.PI * 440 * time)
+            );
+        }
+        return samples;
+    }
+
+    private static double rms(short[] samples) {
+        double sumSquares = 0.0;
+        for (short sample : samples) {
+            sumSquares += sample * (double) sample;
+        }
+        return Math.sqrt(sumSquares / samples.length);
+    }
+
+    private static int peak(short[] samples) {
+        int peak = 0;
+        for (short sample : samples) {
+            peak = Math.max(peak, Math.abs((int) sample));
+        }
+        return peak;
+    }
+}

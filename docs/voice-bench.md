@@ -1,13 +1,13 @@
 # Local speech model benchmark
 
-`LocalSpeechBench` accepts either a WAV/folder for a one-off decode or a UTF-8 TSV manifest with the header `language<TAB>path<TAB>reference`. Manifest mode reports corpus CER for Japanese, Chinese, and Korean, WER for other languages, per-language RTF, language-ID accuracy when the recognizer returns an ID, model load time, and process RSS after load. SenseVoice output tags are removed before scoring.
+`LocalSpeechBench` accepts a WAV/folder for one-off decoding or a UTF-8 TSV manifest with the header `language<TAB>path<TAB>reference`. Every clip passes through the production speech gate, silence trim, and level normalizer before recognition. Manifest output reports WER for most languages, CER for Japanese, Chinese, and Korean, per-language gate rejections, mean minimum RTF, language-ID reporting and accuracy, model load time, process RSS after load and processing, and median wall-clock latency for a six-second input.
 
 ## Prepare the temporary FLEURS set
 
-The helper fetches eight unique 2–8 second utterances for each of `ja`, `en`, `zh`, `ko`, `es`, `de`, `fr`, `ru`, and `pt` from the pinned FLEURS test split. It selects utterances spread across the eligible test rows, streams each language archive without retaining it, and writes only the selected, channel-simulated WAVs outside the repository.
+The helper fetches eight unique 2–8 second utterances for each of `ja`, `en`, `zh`, `ko`, `es`, `de`, `fr`, `ru`, and `pt` from the pinned FLEURS test split. It selects utterances spread across the eligible test rows, streams each language archive without retaining it, and writes only the selected, channel-simulated WAVs outside the repository. Use a new output directory to re-fetch the pinned set:
 
 ```powershell
-$data = Join-Path $env:TEMP 'chatglot-voice-bench-fleurs'
+$data = Join-Path $env:TEMP 'chatglot-voice-bench-fleurs-rerun'
 python tools/voice-bench/prepare_fleurs.py $data
 python tools/voice-bench/fetch_models.py (Join-Path $data 'models')
 ```
@@ -18,30 +18,15 @@ Each selected source WAV is encoded at 48 kHz mono with FFmpeg `libopus` using a
 
 ## Run the catalog
 
-Manifest mode defaults to three repeats and two threads. Run both hint and automatic detection for Whisper and SenseVoice; Omnilingual has no language-hint option and is run once:
+The runner waits until overall CPU use stays below 35% continuously for 30 seconds before each model/mode timing pass. Each wait gives up after 45 minutes; on timeout it stops and writes the model/mode and timeout to `results/run-status.txt`. Whisper Tiny, Base, and Small plus SenseVoice Small run with both language hints and automatic detection. Omnilingual has no hint option. Whisper Small and Omnilingual use four threads; the other models use two.
 
 ```powershell
-$data = Join-Path $env:TEMP 'chatglot-voice-bench-fleurs'
-$results = Join-Path $data 'results'
-New-Item -ItemType Directory -Force $results | Out-Null
-$runs = @(
-    @('whisper-tiny', 'hint'), @('whisper-tiny', 'auto'),
-    @('whisper-base', 'hint'), @('whisper-base', 'auto'),
-    @('whisper-small', 'hint'), @('whisper-small', 'auto'),
-    @('sense-voice-small', 'hint'), @('sense-voice-small', 'auto'),
-    @('omnilingual-300m', 'auto')
-)
-foreach ($run in $runs) {
-    $model = $run[0]
-    $mode = $run[1]
-    $modelDir = Join-Path $data ("models\" + $model)
-    $output = Join-Path $results "$model-$mode.tsv"
-    $arguments = "`"$modelDir`" `"$data\manifest.tsv`" $mode 3 2 `"$output`""
-    .\gradlew.bat :common:voiceBench --no-daemon "--args=$arguments"
-    if ($LASTEXITCODE -ne 0) { throw "Benchmark failed: $model $mode" }
-}
+$data = Join-Path $env:TEMP 'chatglot-voice-bench-fleurs-rerun'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/voice-bench/run_bench.ps1 -DataDirectory $data
 ```
 
-SenseVoice accepts hints only for Chinese, English, Japanese, and Korean; other hint-mode entries therefore use its automatic language selection. The `auto` run omits hints for every utterance. Timing is the minimum of three decodes per utterance, and the summary reports the mean of those per-utterance minimum RTFs. Windows RSS uses the Java process working set; Linux reads `/proc/self/status`. Model installation/download time is excluded from model load time.
+If a CPU wait times out, resume after the last completed model/mode label recorded in `results/run-status.txt`, for example `-ResumeAfter whisper-tiny-hint`.
 
-`fetch_models.py` reads the pinned files and SHA-256 values from `LocalSpeechModelCatalog.java`. It is used here because the catalog's Whisper Tiny token-file size is 100 bytes larger than the actual pinned file; the file's SHA-256 still matches. Model weights remain in the temporary directory. For a local Omnilingual directory, the benchmark uses `config.json` to distinguish it from SenseVoice, which shares the same ONNX and token filenames.
+Each input's WER/CER is scored even if the production gate rejects it (as an empty hypothesis), and the rejected count is printed separately per language. RTF is the mean of each accepted clip's fastest of three decodes, divided by its trimmed duration. The six-second latency is the median of three wall-clock decodes on a six-second English input assembled from accepted, normalized FLEURS audio; model loading is excluded. SenseVoice output tags are removed before scoring. Model installation/download time is excluded from model load time. On Windows, RSS is the Java process working set.
+
+`fetch_models.py` reads pinned files and SHA-256 values from `LocalSpeechModelCatalog.java` and writes model weights under the selected temp directory. For a local Omnilingual directory, `config.json` distinguishes it from SenseVoice, which shares the same ONNX and token filenames.

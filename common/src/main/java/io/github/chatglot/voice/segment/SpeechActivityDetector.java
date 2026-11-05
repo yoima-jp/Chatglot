@@ -1,5 +1,9 @@
 package io.github.chatglot.voice.segment;
 
+import java.util.Optional;
+
 public interface SpeechActivityDetector {
-    boolean isVoiced(short[] samples, int offset, int length);
+    Optional<Activity> detect(short[] samples, int offset, int length, int frameLength);
+
+    record Activity(int startSample, int endSample) {}
 }

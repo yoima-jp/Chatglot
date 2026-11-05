@@ -288,14 +288,6 @@ public final class LocalSpeechEngine implements AutoCloseable {
         if (text == null || text.isBlank()) {
             return false;
         }
-        double energy = 0.0;
-        for (float sample : samples) {
-            energy += sample * (double) sample;
-        }
-        double rms = Math.sqrt(energy / samples.length);
-        if (rms < 0.004) {
-            return true;
-        }
         if (samples.length >= SAMPLE_RATE * 2) {
             return false;
         }

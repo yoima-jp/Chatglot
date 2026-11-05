@@ -1,5 +1,6 @@
 package io.github.chatglot.voice.local;
 
+import io.github.chatglot.voice.segment.SpeechAudioProcessor;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -7,10 +8,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
@@ -130,23 +133,35 @@ public final class LocalSpeechBench {
             }
 
             Map<String, Aggregate> aggregates = new HashMap<>();
+            Map<String, List<short[]>> acceptedByLanguage = new HashMap<>();
             try (BufferedWriter writer = resultFile == null
                 ? null
                 : Files.newBufferedWriter(resultFile, StandardCharsets.UTF_8)) {
                 if (writer != null) {
-                    writer.write("language\tfile\tseconds\treference\thypothesis\tlanguage_id\trtf_min");
+                    writer.write("language\tfile\tseconds\treference\thypothesis\tlanguage_id\tgate_accepted\trtf_min\tdecode_seconds_min");
                     writer.newLine();
                 }
                 for (Utterance utterance : utterances) {
-                    float[] samples = readPcm16MonoWav(utterance.path());
+                    short[] sourceSamples = readPcm16MonoWav(utterance.path());
+                    Optional<short[]> processed = SpeechAudioProcessor.process(sourceSamples);
+                    boolean gateAccepted = processed.isPresent();
+                    short[] samples = processed.orElseGet(() -> new short[0]);
                     double audioSeconds = samples.length / (double) SAMPLE_RATE;
                     double minRtf = Double.POSITIVE_INFINITY;
+                    double minDecodeSeconds = Double.POSITIVE_INFINITY;
                     LocalTranscript transcript = new LocalTranscript("", null);
-                    for (int run = 0; run < repeats; run++) {
-                        long decodeStarted = System.nanoTime();
-                        transcript = engine.transcribe(samples, mode.equals("hint") ? utterance.language() : null);
-                        double decodeSeconds = elapsedSeconds(decodeStarted);
-                        minRtf = Math.min(minRtf, audioSeconds == 0.0 ? 0.0 : decodeSeconds / audioSeconds);
+                    if (gateAccepted) {
+                        acceptedByLanguage.computeIfAbsent(utterance.language(), ignored -> new ArrayList<>()).add(samples);
+                        for (int run = 0; run < repeats; run++) {
+                            long decodeStarted = System.nanoTime();
+                            transcript = engine.transcribe(samples, mode.equals("hint") ? utterance.language() : null);
+                            double decodeSeconds = elapsedSeconds(decodeStarted);
+                            double rtf = audioSeconds == 0.0 ? 0.0 : decodeSeconds / audioSeconds;
+                            if (rtf < minRtf) {
+                                minRtf = rtf;
+                                minDecodeSeconds = decodeSeconds;
+                            }
+                        }
                     }
 
                     String hypothesis = transcript.text();
@@ -159,7 +174,12 @@ public final class LocalSpeechBench {
                     aggregate.errors += score.errors();
                     aggregate.units += score.referenceUnits();
                     aggregate.samples++;
-                    aggregate.rtfTotal += minRtf;
+                    if (gateAccepted) {
+                        aggregate.acceptedSamples++;
+                        aggregate.rtfTotal += minRtf;
+                    } else {
+                        aggregate.gateRejected++;
+                    }
                     if (transcript.language() != null && !transcript.language().isBlank()) {
                         aggregate.languageIdReported++;
                         if (languageMatches(utterance.language(), transcript.language())) {
@@ -176,7 +196,9 @@ public final class LocalSpeechBench {
                             tsvSafe(utterance.reference()),
                             tsvSafe(hypothesis),
                             tsvSafe(transcript.language() == null ? "" : transcript.language()),
-                            String.format(Locale.ROOT, "%.6f", minRtf)
+                            Boolean.toString(gateAccepted),
+                            gateAccepted ? String.format(Locale.ROOT, "%.6f", minRtf) : "",
+                            gateAccepted ? String.format(Locale.ROOT, "%.6f", minDecodeSeconds) : ""
                         ));
                         writer.newLine();
                     }
@@ -187,7 +209,7 @@ public final class LocalSpeechBench {
                 Aggregate aggregate = aggregates.get(language);
                 String metric = usesCharacterErrorRate(language) ? "CER" : "WER";
                 double errorRate = aggregate.units == 0 ? 0.0 : aggregate.errors / (double) aggregate.units;
-                double meanRtf = aggregate.samples == 0 ? 0.0 : aggregate.rtfTotal / aggregate.samples;
+                double meanRtf = aggregate.acceptedSamples == 0 ? 0.0 : aggregate.rtfTotal / aggregate.acceptedSamples;
                 String languageId = aggregate.languageIdReported == 0
                     ? "not-reported"
                     : String.format(Locale.ROOT, "%d/%d", aggregate.languageIdCorrect, aggregate.languageIdReported);
@@ -202,6 +224,28 @@ public final class LocalSpeechBench {
                     meanRtf,
                     languageId
                 );
+                System.out.printf(
+                    Locale.ROOT,
+                    "GATE_REJECTED\t%s\t%d\t%d%n",
+                    language,
+                    aggregate.gateRejected,
+                    aggregate.samples
+                );
+            }
+            boolean languageIdAvailable = aggregates.values().stream().anyMatch(aggregate -> aggregate.languageIdReported > 0);
+            System.out.println("LANGUAGE_ID_AVAILABLE\t" + languageIdAvailable);
+            LatencyInput latencyInput = buildSixSecondInput(acceptedByLanguage);
+            if (latencyInput != null) {
+                double[] latencySeconds = new double[repeats];
+                for (int run = 0; run < repeats; run++) {
+                    long decodeStarted = System.nanoTime();
+                    engine.transcribe(latencyInput.samples(), mode.equals("hint") ? latencyInput.language() : null);
+                    latencySeconds[run] = elapsedSeconds(decodeStarted);
+                }
+                Arrays.sort(latencySeconds);
+                System.out.printf(Locale.ROOT, "LATENCY_6S_SECONDS\t%.3f%n", latencySeconds[latencySeconds.length / 2]);
+            } else {
+                System.out.println("LATENCY_6S_SECONDS\tunavailable-no-accepted-clips");
             }
             System.out.println("RSS_AFTER_RUN_MIB\t" + readProcessRss());
             if (resultFile != null) {
@@ -230,7 +274,12 @@ public final class LocalSpeechBench {
                 return;
             }
             for (Path wavFile : wavFiles) {
-                float[] samples = readPcm16MonoWav(wavFile);
+                Optional<short[]> processed = SpeechAudioProcessor.process(readPcm16MonoWav(wavFile));
+                if (processed.isEmpty()) {
+                    System.out.println(wavFile + " | gate=rejected");
+                    continue;
+                }
+                short[] samples = processed.get();
                 double audioSeconds = samples.length / (double) SAMPLE_RATE;
                 long decodeStarted = System.nanoTime();
                 LocalTranscript transcript = engine.transcribe(samples, language);
@@ -249,6 +298,34 @@ public final class LocalSpeechBench {
                 printMemory();
             }
         }
+    }
+
+    private static LatencyInput buildSixSecondInput(Map<String, List<short[]>> acceptedByLanguage) {
+        var source = acceptedByLanguage.entrySet().stream()
+            .filter(entry -> entry.getKey().equalsIgnoreCase("en") || entry.getKey().toLowerCase(Locale.ROOT).startsWith("en-"))
+            .findFirst()
+            .orElseGet(() -> acceptedByLanguage.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .findFirst()
+                .orElse(null));
+        if (source == null || source.getValue().isEmpty()) {
+            return null;
+        }
+        List<short[]> clips = source.getValue();
+
+        short[] sixSeconds = new short[SAMPLE_RATE * 6];
+        int position = 0;
+        int clipIndex = 0;
+        while (position < sixSeconds.length) {
+            short[] clip = clips.get(clipIndex++ % clips.size());
+            int copied = Math.min(clip.length, sixSeconds.length - position);
+            System.arraycopy(clip, 0, sixSeconds, position, copied);
+            position += copied;
+            if (position < sixSeconds.length) {
+                position = Math.min(sixSeconds.length, position + SAMPLE_RATE / 10);
+            }
+        }
+        return new LatencyInput(source.getKey(), sixSeconds);
     }
 
     private static List<Utterance> readManifest(Path manifest) throws IOException {
@@ -386,7 +463,7 @@ public final class LocalSpeechBench {
         }
     }
 
-    private static float[] readPcm16MonoWav(Path path) throws Exception {
+    private static short[] readPcm16MonoWav(Path path) throws Exception {
         try (AudioInputStream audio = AudioSystem.getAudioInputStream(path.toFile())) {
             AudioFormat format = audio.getFormat();
             if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())
@@ -401,11 +478,11 @@ public final class LocalSpeechBench {
             if ((bytes.length & 1) != 0) {
                 throw new IOException("PCM16 WAV has an incomplete sample: " + path);
             }
-            float[] samples = new float[bytes.length / 2];
+            short[] samples = new short[bytes.length / 2];
             for (int index = 0; index < samples.length; index++) {
                 int low = bytes[index * 2] & 0xff;
                 int high = bytes[index * 2 + 1] << 8;
-                samples[index] = (short) (low | high) / 32768.0f;
+                samples[index] = (short) (low | high);
             }
             return samples;
         }
@@ -469,12 +546,16 @@ public final class LocalSpeechBench {
 
     private record Utterance(String language, Path path, String reference) {}
 
+    private record LatencyInput(String language, short[] samples) {}
+
     private record Score(int errors, int referenceUnits) {}
 
     private static final class Aggregate {
         private int errors;
         private int units;
         private int samples;
+        private int acceptedSamples;
+        private int gateRejected;
         private int languageIdCorrect;
         private int languageIdReported;
         private double rtfTotal;

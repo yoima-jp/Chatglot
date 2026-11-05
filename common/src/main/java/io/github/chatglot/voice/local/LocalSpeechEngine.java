@@ -1,0 +1,384 @@
+package io.github.chatglot.voice.local;
+
+import com.k2fsa.sherpa.onnx.FeatureConfig;
+import com.k2fsa.sherpa.onnx.LibraryUtils;
+import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizer;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineStream;
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * One serialized, in-process sherpa-onnx recognizer. JNI creation, decode, stream release,
+ * and recognizer release all run on this engine's dedicated thread.
+ */
+public final class LocalSpeechEngine implements AutoCloseable {
+    public enum State {
+        STARTING,
+        AVAILABLE,
+        UNAVAILABLE,
+        CLOSING,
+        CLOSED
+    }
+
+    private static final int SAMPLE_RATE = 16_000;
+    private static final int DEFAULT_THREADS = 2;
+    private static final int MAX_THREADS = 4;
+    private static final Set<String> WHISPER_SHORT_HALLUCINATIONS = Set.of(
+        "thank you for watching",
+        "thanks for watching",
+        "thank you for listening",
+        "please subscribe",
+        "like and subscribe",
+        "subscribe",
+        "see you next time"
+    );
+
+    private final Path modelDirectory;
+    private final LocalSpeechModelCatalog.ModelSpec modelSpec;
+    private final int numThreads;
+    private final ExecutorService engineThread;
+    private final Object submissionLock = new Object();
+    private final CompletableFuture<Void> initialized = new CompletableFuture<>();
+    private volatile State state = State.STARTING;
+    private volatile String unavailableReason;
+    private OfflineRecognizer recognizer;
+    private boolean closeSubmitted;
+    private Future<?> releaseTask;
+
+    private LocalSpeechEngine(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec, int numThreads) {
+        this.modelDirectory = Objects.requireNonNull(modelDirectory, "modelDirectory").toAbsolutePath().normalize();
+        this.modelSpec = Objects.requireNonNull(modelSpec, "modelSpec");
+        this.numThreads = Math.clamp(numThreads, 1, MAX_THREADS);
+        this.engineThread = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "Chatglot-local-speech-engine");
+            thread.setDaemon(true);
+            return thread;
+        });
+        engineThread.execute(this::initializeOnEngineThread);
+    }
+
+    /** Starts asynchronous model loading on the owned JNI thread; check {@link #state()} for readiness. */
+    public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.Model model, int numThreads) {
+        Objects.requireNonNull(model, "model");
+        return start(modelDirectory, model.spec(), numThreads);
+    }
+
+    public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.Model model) {
+        return start(modelDirectory, model, DEFAULT_THREADS);
+    }
+
+    public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec, int numThreads) {
+        return new LocalSpeechEngine(modelDirectory, modelSpec, numThreads);
+    }
+
+    public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec) {
+        return start(modelDirectory, modelSpec, DEFAULT_THREADS);
+    }
+
+    public State state() {
+        return state;
+    }
+
+    /** Human-readable state, including the native load or decode failure reason. */
+    public String statusDescription() {
+        State current = state;
+        if (current == State.UNAVAILABLE) {
+            return "unavailable: " + (unavailableReason == null ? "unknown native engine failure" : unavailableReason);
+        }
+        return current.name().toLowerCase(Locale.ROOT);
+    }
+
+    public String unavailableReason() {
+        return unavailableReason;
+    }
+
+    /** Waits at most the given duration for model initialization and returns the observed state. */
+    public State awaitReady(Duration timeout) {
+        try {
+            initialized.get(Math.max(0L, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException ignored) {
+            // Initialization failures are converted to UNAVAILABLE on the engine thread.
+        } catch (TimeoutException ignored) {
+            // The caller can poll state again without interrupting the load.
+        }
+        return state;
+    }
+
+    /** Recognizes normalized 16 kHz mono samples. Null language hints request model detection. */
+    public LocalTranscript transcribe(float[] samples, String languageHintOrNull) {
+        Objects.requireNonNull(samples, "samples");
+        float[] stableSamples = samples.clone();
+        Future<LocalTranscript> result;
+        synchronized (submissionLock) {
+            if (state == State.CLOSING || state == State.CLOSED || state == State.UNAVAILABLE) {
+                return emptyTranscript();
+            }
+            try {
+                result = engineThread.submit(() -> transcribeOnEngineThread(stableSamples, languageHintOrNull));
+            } catch (RejectedExecutionException closing) {
+                return emptyTranscript();
+            }
+        }
+        try {
+            return result.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return emptyTranscript();
+        } catch (ExecutionException failure) {
+            markUnavailable(failure.getCause());
+            return emptyTranscript();
+        }
+    }
+
+    /** Recognizes signed PCM16 samples by converting them to the normalized float input format. */
+    public LocalTranscript transcribe(short[] samples, String languageHintOrNull) {
+        Objects.requireNonNull(samples, "samples");
+        float[] normalized = new float[samples.length];
+        for (int index = 0; index < samples.length; index++) {
+            normalized[index] = samples[index] / 32768.0f;
+        }
+        return transcribe(normalized, languageHintOrNull);
+    }
+
+    private void initializeOnEngineThread() {
+        try {
+            if (state != State.STARTING) {
+                return;
+            }
+            if (!Files.isDirectory(modelDirectory)) {
+                throw new IllegalArgumentException("Model directory was not found: " + modelDirectory);
+            }
+            validateModelFiles();
+            // JNI fatal errors such as SIGSEGV or abort cannot be caught in Java and end
+            // the game process; this accepted native-library risk is separate from link/load failures.
+            LibraryUtils.load();
+            recognizer = new OfflineRecognizer(buildRecognizerConfig(null));
+            state = State.AVAILABLE;
+        } catch (LinkageError | Exception failure) {
+            markUnavailable(failure);
+        } finally {
+            initialized.complete(null);
+        }
+    }
+
+    private LocalTranscript transcribeOnEngineThread(float[] samples, String languageHint) {
+        if (state != State.AVAILABLE || recognizer == null || samples.length == 0) {
+            return emptyTranscript();
+        }
+        OfflineStream stream = null;
+        try {
+            recognizer.setConfig(buildRecognizerConfig(languageHint));
+            stream = recognizer.createStream();
+            stream.acceptWaveform(samples, SAMPLE_RATE);
+            recognizer.decode(stream);
+            var result = recognizer.getResult(stream);
+            String text = result.getText();
+            String language = emptyToNull(result.getLang());
+            if (modelSpec.family() == LocalSpeechModelCatalog.Family.WHISPER
+                && shouldSuppressWhisperOutput(samples, text)) {
+                return emptyTranscript();
+            }
+            return new LocalTranscript(text, language);
+        } catch (LinkageError | Exception failure) {
+            markUnavailable(failure);
+            return emptyTranscript();
+        } finally {
+            if (stream != null) {
+                try {
+                    stream.release();
+                } catch (LinkageError | RuntimeException failure) {
+                    markUnavailable(failure);
+                }
+            }
+        }
+    }
+
+    private OfflineRecognizerConfig buildRecognizerConfig(String languageHint) {
+        Path tokens = modelDirectory.resolve(modelSpec.tokensFile());
+        OfflineModelConfig.Builder modelBuilder = OfflineModelConfig.builder()
+            .setTokens(tokens.toString())
+            .setProvider("cpu")
+            .setDebug(false)
+            .setNumThreads(numThreads);
+        switch (modelSpec.family()) {
+            case WHISPER -> {
+                String language = whisperLanguage(languageHint);
+                OfflineWhisperModelConfig whisper = OfflineWhisperModelConfig.builder()
+                    .setEncoder(modelDirectory.resolve(modelSpec.encoderFile()).toString())
+                    .setDecoder(modelDirectory.resolve(modelSpec.decoderFile()).toString())
+                    .setLanguage(language)
+                    .setTask("transcribe")
+                    .build();
+                modelBuilder.setWhisper(whisper);
+            }
+            case SENSE_VOICE -> {
+                OfflineSenseVoiceModelConfig senseVoice = OfflineSenseVoiceModelConfig.builder()
+                    .setModel(modelDirectory.resolve(modelSpec.modelFile()).toString())
+                    .setLanguage(senseVoiceLanguage(languageHint))
+                    .setInverseTextNormalization(true)
+                    .build();
+                modelBuilder.setSenseVoice(senseVoice);
+            }
+            case OMNILINGUAL_CTC -> {
+                OfflineOmnilingualAsrCtcModelConfig omnilingual = OfflineOmnilingualAsrCtcModelConfig.builder()
+                    .setModel(modelDirectory.resolve(modelSpec.modelFile()).toString())
+                    .build();
+                modelBuilder.setOmnilingual(omnilingual);
+            }
+        }
+        FeatureConfig feature = FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(80).build();
+        return OfflineRecognizerConfig.builder()
+            .setFeatureConfig(feature)
+            .setOfflineModelConfig(modelBuilder.build())
+            .build();
+    }
+
+    private void validateModelFiles() {
+        requireFile(modelSpec.tokensFile());
+        switch (modelSpec.family()) {
+            case WHISPER -> {
+                requireFile(modelSpec.encoderFile());
+                requireFile(modelSpec.decoderFile());
+            }
+            case SENSE_VOICE, OMNILINGUAL_CTC -> requireFile(modelSpec.modelFile());
+        }
+    }
+
+    private void requireFile(String fileName) {
+        if (fileName == null || !Files.isRegularFile(modelDirectory.resolve(fileName))) {
+            throw new IllegalArgumentException("Required model file was not found: " + fileName);
+        }
+    }
+
+    private void markUnavailable(Throwable failure) {
+        synchronized (submissionLock) {
+            if (state == State.CLOSING || state == State.CLOSED) {
+                return;
+            }
+            Throwable cause = failure;
+            while (cause.getCause() != null && (cause instanceof ExceptionInInitializerError || cause instanceof java.util.concurrent.ExecutionException)) {
+                cause = cause.getCause();
+            }
+            String message = cause.getMessage();
+            unavailableReason = message == null || message.isBlank() ? cause.getClass().getSimpleName() : message;
+            state = State.UNAVAILABLE;
+        }
+    }
+
+    private static boolean shouldSuppressWhisperOutput(float[] samples, String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        double energy = 0.0;
+        for (float sample : samples) {
+            energy += sample * (double) sample;
+        }
+        double rms = Math.sqrt(energy / samples.length);
+        if (rms < 0.004) {
+            return true;
+        }
+        if (samples.length >= SAMPLE_RATE * 2) {
+            return false;
+        }
+        String normalized = text.toLowerCase(Locale.ROOT)
+            .replaceAll("[^\\p{L}\\p{N}]+", " ")
+            .trim();
+        return WHISPER_SHORT_HALLUCINATIONS.contains(normalized);
+    }
+
+    private static String whisperLanguage(String hint) {
+        String language = primaryLanguage(hint);
+        if (language.equals("jp")) {
+            return "ja";
+        }
+        if (language.equals("yue")) {
+            return "zh";
+        }
+        return language;
+    }
+
+    private static String senseVoiceLanguage(String hint) {
+        String language = primaryLanguage(hint);
+        if (language.equals("yue") || language.equals("zh-yue")) {
+            return "yue";
+        }
+        return switch (language) {
+            case "zh", "en", "ja", "ko" -> language;
+            default -> "";
+        };
+    }
+
+    private static String primaryLanguage(String hint) {
+        if (hint == null || hint.isBlank()) {
+            return "";
+        }
+        String normalized = hint.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+        if (normalized.equals("zh-yue") || normalized.startsWith("yue-")) {
+            return "yue";
+        }
+        return normalized.split("-", 2)[0];
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static LocalTranscript emptyTranscript() {
+        return new LocalTranscript("", null);
+    }
+
+    @Override
+    public void close() {
+        Future<?> release;
+        synchronized (submissionLock) {
+            if (!closeSubmitted) {
+                closeSubmitted = true;
+                state = State.CLOSING;
+                releaseTask = engineThread.submit(this::releaseOnEngineThread);
+                engineThread.shutdown();
+            }
+            release = releaseTask;
+        }
+        try {
+            release.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException failure) {
+            markUnavailable(failure.getCause());
+        } catch (RejectedExecutionException ignored) {
+            state = State.CLOSED;
+        }
+    }
+
+    private void releaseOnEngineThread() {
+        try {
+            if (recognizer != null) {
+                recognizer.release();
+            }
+        } catch (LinkageError | RuntimeException failure) {
+            unavailableReason = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+        } finally {
+            recognizer = null;
+            state = State.CLOSED;
+        }
+    }
+}

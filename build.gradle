@@ -98,3 +98,93 @@ subprojects {
         }
     }
 }
+
+// Download upstream JNI artifacts once and verify each one against the published
+// v2.0.1 SHA-256 before it enters any compile, runtime, or packaging classpath.
+def sherpaOnnxArtifactSpecs = [
+    [name: "sherpa-onnx-jvm-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_jvm_sha256],
+    [name: "sherpa-onnx-native-lib-linux-x64-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_native_linux_x64_sha256],
+    [name: "sherpa-onnx-native-lib-linux-aarch64-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_native_linux_aarch64_sha256],
+    [name: "sherpa-onnx-native-lib-osx-x64-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_native_osx_x64_sha256],
+    [name: "sherpa-onnx-native-lib-osx-aarch64-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_native_osx_aarch64_sha256],
+    [name: "sherpa-onnx-native-lib-win-x64-${sherpa_onnx_version}.jar", sha256: sherpa_onnx_native_win_x64_sha256],
+]
+def sherpaOnnxArtifactDirectory = file("${rootDir}/.gradle/sherpa-onnx/${sherpa_onnx_version}")
+def sherpaOnnxArtifactFiles = sherpaOnnxArtifactSpecs.collect { new File(sherpaOnnxArtifactDirectory, it.name) }
+def sherpaOnnxSha256 = { File input ->
+    def digest = java.security.MessageDigest.getInstance("SHA-256")
+    input.withInputStream { stream ->
+        byte[] buffer = new byte[64 * 1024]
+        int count
+        while ((count = stream.read(buffer)) >= 0) {
+            if (count > 0) digest.update(buffer, 0, count)
+        }
+    }
+    digest.digest().collect { String.format("%02x", it & 0xff) }.join()
+}
+def downloadSherpaOnnxArtifacts = tasks.register("downloadSherpaOnnxArtifacts") {
+    inputs.properties([
+        version: sherpa_onnx_version,
+        jvmSha256: sherpa_onnx_jvm_sha256,
+        linuxX64Sha256: sherpa_onnx_native_linux_x64_sha256,
+        linuxAarch64Sha256: sherpa_onnx_native_linux_aarch64_sha256,
+        osxX64Sha256: sherpa_onnx_native_osx_x64_sha256,
+        osxAarch64Sha256: sherpa_onnx_native_osx_aarch64_sha256,
+        winX64Sha256: sherpa_onnx_native_win_x64_sha256,
+    ])
+    outputs.files(sherpaOnnxArtifactFiles)
+    outputs.upToDateWhen {
+        sherpaOnnxArtifactSpecs.every { spec ->
+            File artifact = new File(sherpaOnnxArtifactDirectory, spec.name)
+            artifact.isFile() && sherpaOnnxSha256(artifact) == spec.sha256
+        }
+    }
+
+    doLast {
+        sherpaOnnxArtifactDirectory.mkdirs()
+        sherpaOnnxArtifactSpecs.each { spec ->
+            File artifact = new File(sherpaOnnxArtifactDirectory, spec.name)
+            if (artifact.isFile() && sherpaOnnxSha256(artifact) == spec.sha256) return
+
+            File part = new File(artifact.parentFile, artifact.name + ".part")
+            part.delete()
+            String url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${sherpa_onnx_version}/${spec.name}"
+            try {
+                URLConnection connection = new URL(url).openConnection()
+                connection.connectTimeout = 30000
+                connection.readTimeout = 180000
+                connection.inputStream.withCloseable { input ->
+                    java.nio.file.Files.copy(input, part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+                String actualSha256 = sherpaOnnxSha256(part)
+                if (actualSha256 != spec.sha256) {
+                    throw new GradleException("sherpa-onnx checksum mismatch for ${spec.name}: expected ${spec.sha256}, got ${actualSha256}")
+                }
+                java.nio.file.Files.move(part.toPath(), artifact.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (Exception failure) {
+                part.delete()
+                throw failure
+            }
+        }
+    }
+}
+rootProject.ext.set("sherpa_onnx_artifact_files", sherpaOnnxArtifactFiles)
+rootProject.ext.set("download_sherpa_onnx_task", downloadSherpaOnnxArtifacts)
+
+project(":common") {
+    dependencies {
+        implementation files(sherpaOnnxArtifactFiles[0])
+        runtimeOnly files(sherpaOnnxArtifactFiles.drop(1))
+    }
+    tasks.withType(JavaCompile).configureEach {
+        dependsOn downloadSherpaOnnxArtifacts
+    }
+
+    tasks.register("voiceBench", JavaExec) {
+        group = "verification"
+        description = "Install or load a local speech model and benchmark 16 kHz mono WAV files."
+        dependsOn tasks.named("classes"), downloadSherpaOnnxArtifacts
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = "io.github.chatglot.voice.local.LocalSpeechBench"
+    }
+}

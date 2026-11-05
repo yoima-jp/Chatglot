@@ -48,3 +48,17 @@ jar {
 sourcesJar {
     from(project(':common').sourceSets.main.allSource)
 }
+
+// Merge the official JVM classes and native resources into the mod's own classpath.
+// Fabric's nested-jar loading requires a fabric.mod.json jars entry, which this task
+// intentionally cannot change; flattening these jars keeps LibraryUtils' native
+// resource paths intact and lets the ordinary Fabric classloader see the API classes.
+tasks.named('jar') {
+    dependsOn rootProject.ext.download_sherpa_onnx_task
+    from({ rootProject.ext.sherpa_onnx_artifact_files.collect { zipTree(it) } }) {
+        exclude 'META-INF/MANIFEST.MF'
+        exclude 'META-INF/*.SF'
+        exclude 'META-INF/*.RSA'
+        exclude 'META-INF/*.DSA'
+    }
+}

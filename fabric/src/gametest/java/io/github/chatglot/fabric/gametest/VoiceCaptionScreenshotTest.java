@@ -18,12 +18,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioInputStream;
-import javax.sound.sampled.AudioSystem;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.loader.api.FabricLoader;
@@ -39,6 +35,7 @@ import org.slf4j.LoggerFactory;
 public final class VoiceCaptionScreenshotTest {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/VoiceGameTest");
     private static final String MODEL_ID = "whisper-base";
+    private static final String EXPECTED_TRANSCRIPT = "Hello, this is a voice caption test.";
     private static final UUID SCREENSHOT_PLAYER_ID = UUID.fromString("3585d37f-7db5-4e87-bae8-d261979a97fa");
 
     private VoiceCaptionScreenshotTest() {
@@ -187,67 +184,37 @@ public final class VoiceCaptionScreenshotTest {
             VoiceGameTestProbe.serverApiInitialized(), VoiceGameTestProbe.serverStartedFlag());
 
         if (!modelInstalled) {
-            LOGGER.info("VOICE_E2E_RECOGNITION_SKIP: SVC network playback will be attempted, but no local model is installed.");
+            throw new AssertionError("The SVC voice-caption end-to-end test requires the supplied whisper-base model.");
         }
         if (audioFile == null || !Files.isRegularFile(audioFile)) {
-            LOGGER.info("VOICE_E2E_SVC_SKIP: generated speech WAV is unavailable at {}.", audioFile);
-            return;
+            throw new AssertionError("The generated SAPI speech WAV is unavailable at " + audioFile);
         }
 
-        int initialFrames = VoiceGameTestProbe.entityAudioFrameCount();
         boolean connected = waitForSvcConnection(context);
-        if (VoiceGameTestProbe.clientConnected() && !VoiceGameTestProbe.clientReceiveEnabled()) {
-            throw new AssertionError("The SVC client connected but remained disabled for incoming sound packets.");
+        if (!connected) {
+            throw new AssertionError("The integrated SVC client/server connection was not ready for entity audio.");
         }
-        boolean streamRequested = connected && VoiceGameTestProbe.requestPlayback(audioFile);
+        VoiceGameTestProbe.resetPlaybackObservations();
+        boolean streamRequested = VoiceGameTestProbe.requestPlayback(audioFile);
         LOGGER.info("VOICE_E2E_SVC_PLAYBACK_REQUEST: connected={}, accepted={}, playback={}",
             connected, streamRequested, VoiceGameTestProbe.playbackStatus());
-        if (streamRequested) {
-            try {
-                context.waitFor(client -> VoiceGameTestProbe.entityAudioFrameCount() > initialFrames
-                    || VoiceGameTestProbe.playbackStatus().startsWith("playback_failed")
-                    || "entity_channel_unavailable".equals(VoiceGameTestProbe.playbackStatus()), 500);
-            } catch (AssertionError ignored) {
-                // A local SVC client can be loaded while its singleplayer UDP connection is unavailable.
-            }
+        if (!streamRequested) {
+            throw new AssertionError("The test SVC plugin did not accept the entity-channel playback request.");
         }
+        awaitPlaybackFinished(context, "normal playback");
+        context.waitTicks(20);
+        logAndAssertFrameCounts("unmuted", true);
 
-        int receivedFrames = VoiceGameTestProbe.entityAudioFrameCount() - initialFrames;
-        LOGGER.info("VOICE_E2E_SVC_PLAYBACK_RESULT: frames={}, playback={}",
-            receivedFrames, VoiceGameTestProbe.playbackStatus());
-        if (receivedFrames > 0) {
-            LOGGER.info("VOICE_E2E_SVC_RECEIVE: ClientReceiveSoundEvent.EntitySound received {} decoded frames; playback={}",
-                receivedFrames, VoiceGameTestProbe.playbackStatus());
-            if (modelInstalled) {
-                UUID speakerId = VoiceGameTestProbe.receivedEntityId();
-                if (speakerId == null) {
-                    throw new AssertionError("SVC delivered entity audio without an entity UUID.");
-                }
-                awaitPlausibleCaption(context, speakerId, "real SVC entity-channel audio");
-                verifyMutedEntityVolume(context, audioFile, speakerId);
-            }
-            return;
+        UUID speakerId = VoiceGameTestProbe.receivedEntityId();
+        if (speakerId == null) {
+            throw new AssertionError("SVC delivered entity audio without an entity UUID.");
         }
-
-        String reason = "clientConnected=" + VoiceGameTestProbe.clientConnected()
-            + ", serverPlayerConnected=" + VoiceGameTestProbe.serverPlayerConnectedFlag()
-            + ", playback=" + VoiceGameTestProbe.playbackStatus();
-        if (!connected || !streamRequested) {
-            LOGGER.warn("VOICE_E2E_SVC_UDP_UNAVAILABLE: after waiting for the integrated server/client voice connection, {}. Falling back to VoiceCaptionService.submitFrame.", reason);
-        } else {
-            LOGGER.warn("VOICE_E2E_SVC_UDP_UNAVAILABLE: the server AudioPlayer started but ClientReceiveSoundEvent.EntitySound received no frames ({}). Falling back to VoiceCaptionService.submitFrame.", reason);
-        }
-        feedAudioDirectly(context, audioFile);
-        if (connected && VoiceGameTestProbe.clientReceiveEnabled()) {
-            throw new AssertionError("The SVC client had receive enabled, but playback completed without a decoded "
-                + "ClientReceiveSoundEvent.EntitySound frame; " + reason);
-        }
-        if (modelInstalled) {
-            UUID localPlayerId = context.computeOnClient(client -> client.player.getUUID());
-            awaitPlausibleCaption(context, localPlayerId, "direct VoiceCaptionService fallback");
-        } else {
-            LOGGER.info("VOICE_E2E_DIRECT_RECOGNITION_SKIP: fallback frames were submitted without a local model, so no transcript can be produced.");
-        }
+        awaitPlausibleCaption(context, speakerId, "real SVC entity-channel audio");
+        context.waitTicks(5);
+        context.takeScreenshot("voice-e2e-caption-hud");
+        LOGGER.info("VOICE_E2E_CAPTION_SCREENSHOT: screenshot=voice-e2e-caption-hud, speaker={}, display=HUD fallback for non-player entity",
+            speakerId);
+        verifyMutedEntityVolume(context, audioFile, speakerId);
     }
 
     private static boolean waitForSvcConnection(ClientGameTestContext context) {
@@ -269,27 +236,70 @@ public final class VoiceCaptionScreenshotTest {
         }
     }
 
-    private static void feedAudioDirectly(ClientGameTestContext context, Path audioFile) {
-        short[] samples = readWavAs48KhzMono(audioFile);
-        ChatglotRuntime runtime = ChatglotRuntime.get();
-        ChatglotConfig config = runtime.configManager().get();
-        UUID localPlayerId = context.computeOnClient(client -> client.player.getUUID());
-        runtime.voiceCaptionService().setWorldPresent(true);
-        runtime.voiceCaptionService().setVoiceChatConnected(true);
-        VoiceSpeaker speaker = new VoiceSpeaker("voice-gametest-fallback", localPlayerId,
-            VoiceSpeaker.Kind.ENTITY, "ChatglotDev");
-        int acceptedFrames = 0;
-        int frameCount = 0;
-        for (int offset = 0; offset < samples.length; offset += 960) {
-            int end = Math.min(samples.length, offset + 960);
-            short[] frame = Arrays.copyOfRange(samples, offset, end);
-            if (runtime.voiceCaptionService().submitFrame(config, speaker, frame)) {
-                acceptedFrames++;
-            }
-            frameCount++;
+    private static void awaitPlaybackFinished(ClientGameTestContext context, String phase) {
+        try {
+            context.waitFor(client -> "playback_finished".equals(VoiceGameTestProbe.playbackStatus())
+                || isPlaybackFailure(VoiceGameTestProbe.playbackStatus()), 600);
+        } catch (AssertionError failure) {
+            throw new AssertionError("SVC " + phase + " did not finish; playback=" + VoiceGameTestProbe.playbackStatus()
+                + ", sent=" + VoiceGameTestProbe.entityAudioSentFrameCount()
+                + ", received=" + VoiceGameTestProbe.entityAudioFrameCount(), failure);
         }
-        LOGGER.info("VOICE_E2E_DIRECT_FALLBACK: attempted {} normal-level 48 kHz PCM frames; VoiceCaptionService accepted {}.",
-            frameCount, acceptedFrames);
+        if (!"playback_finished".equals(VoiceGameTestProbe.playbackStatus())) {
+            throw new AssertionError("SVC " + phase + " failed: " + VoiceGameTestProbe.playbackStatus());
+        }
+    }
+
+    private static boolean isPlaybackFailure(String status) {
+        return status.startsWith("playback_failed")
+            || status.equals("entity_channel_unavailable")
+            || status.equals("entity_not_loaded_client_side")
+            || status.equals("client_api_unavailable")
+            || status.equals("previous_player_active")
+            || status.equals("fixture_entity_unavailable")
+            || status.equals("game_client_unavailable")
+            || status.equals("singleplayer_server_unavailable")
+            || status.equals("server_api_or_player_connection_unavailable");
+    }
+
+    private static void logAndAssertFrameCounts(String phase, boolean expectCaptionFrames) {
+        int sent = VoiceGameTestProbe.entityAudioSentFrameCount();
+        int expected = VoiceGameTestProbe.expectedPlaybackFrameCount();
+        int received = VoiceGameTestProbe.entityAudioFrameCount();
+        int accepted = VoiceGameTestProbe.acceptedFrameCount();
+        int muted = VoiceGameTestProbe.mutedFrameCount();
+        int outOfRange = VoiceGameTestProbe.outOfRangeFrameCount();
+        int unavailableEntity = VoiceGameTestProbe.unavailableEntityFrameCount();
+        int gateRejected = VoiceGameTestProbe.gateRejectedFrameCount();
+        LOGGER.info("VOICE_E2E_SVC_FRAME_COUNTS: phase={}, sourceFramesSent={}, expectedFrames={}, "
+                + "clientReceiveSoundFrames={}, gateAccepted={}, muted={}, outOfRange={}, "
+                + "entityUnavailable={}, gateRejected={}, clientEntityLoaded={}, playback={}",
+            phase, sent, expected, received, accepted, muted, outOfRange,
+            unavailableEntity, gateRejected, VoiceGameTestProbe.clientSourceEntityLoaded(), VoiceGameTestProbe.playbackStatus());
+
+        int lossAllowance = Math.max(3, (expected + 19) / 20);
+        if (!VoiceGameTestProbe.clientSourceEntityLoaded()) {
+            throw new AssertionError("The SVC entity was not loaded on the client before playback.");
+        }
+        if (expected <= 0 || sent != expected) {
+            throw new AssertionError("SVC sent " + sent + " audio frames; expected " + expected + " from the clip.");
+        }
+        if (received > sent + 1 || received < sent - lossAllowance) {
+            throw new AssertionError("SVC delivered " + received + " events for " + sent
+                + " encoded frames; allowed loss=" + lossAllowance + ", plus one end-of-stream flush event.");
+        }
+        long classified = accepted + muted + outOfRange + unavailableEntity + gateRejected;
+        if (classified != received) {
+            throw new AssertionError("The SVC frame audit does not balance: received=" + received
+                + ", accepted=" + accepted + ", muted=" + muted + ", outOfRange=" + outOfRange
+                + ", entityUnavailable=" + unavailableEntity + ", gateRejected=" + gateRejected);
+        }
+        if (expectCaptionFrames && (accepted < received - lossAllowance || muted != 0 || outOfRange != 0
+            || unavailableEntity != 0 || gateRejected != 0)) {
+            throw new AssertionError("The unmuted SVC stream was rejected before recognition: accepted=" + accepted
+                + ", muted=" + muted + ", outOfRange=" + outOfRange + ", entityUnavailable=" + unavailableEntity
+                + ", gateRejected=" + gateRejected);
+        }
     }
 
     private static void awaitPlausibleCaption(ClientGameTestContext context, UUID speakerId, String path) {
@@ -306,43 +316,76 @@ public final class VoiceCaptionScreenshotTest {
             .filter(VoiceCaptionScreenshotTest::hasPlausibleTranscript)
             .findFirst()
             .orElseThrow();
-        LOGGER.info("VOICE_E2E_CAPTION_OK: path={}, transcript='{}', speaker={}", path, caption.originalText(), speakerId);
+        LOGGER.info("VOICE_E2E_CAPTION_OK: path={}, transcript='{}', expected='{}', speaker={}",
+            path, caption.originalText(), EXPECTED_TRANSCRIPT, speakerId);
     }
 
     private static boolean hasPlausibleTranscript(VoiceCaption caption) {
-        String transcript = caption.originalText().toLowerCase(java.util.Locale.ROOT);
-        return transcript.contains("hello") || transcript.contains("voice") || transcript.contains("caption")
-            || transcript.contains("test");
+        List<String> expected = transcriptWords(EXPECTED_TRANSCRIPT);
+        List<String> actual = transcriptWords(caption.originalText());
+        int[][] lcs = new int[expected.size() + 1][actual.size() + 1];
+        for (int left = 1; left <= expected.size(); left++) {
+            for (int right = 1; right <= actual.size(); right++) {
+                lcs[left][right] = expected.get(left - 1).equals(actual.get(right - 1))
+                    ? lcs[left - 1][right - 1] + 1
+                    : Math.max(lcs[left - 1][right], lcs[left][right - 1]);
+            }
+        }
+        return !actual.isEmpty() && 2.0D * lcs[expected.size()][actual.size()] / (expected.size() + actual.size()) >= 0.7D;
+    }
+
+    private static List<String> transcriptWords(String transcript) {
+        String normalized = transcript.toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+        return normalized.isEmpty() ? List.of() : List.of(normalized.split("\\s+"));
     }
 
     private static void verifyMutedEntityVolume(ClientGameTestContext context, Path audioFile, UUID speakerId) {
+        context.waitTicks(20);
         int baselineCaptionCount = ChatglotRuntime.get().voiceCaptionService().captions().captionsForEntity(speakerId).size();
+        double originalVolume = originalSvcEntityVolume();
+        if (!Double.isFinite(originalVolume)) {
+            throw new AssertionError("The SVC fixture did not preserve the original entity volume.");
+        }
         double observedVolume = setSvcEntityVolume(speakerId, 0.0D);
-        if (observedVolume != 0.0D) {
-            throw new AssertionError("SVC test config did not set the entity volume to zero: " + observedVolume);
-        }
-        VoiceGameTestProbe.resetPlaybackObservations();
-        if (!VoiceGameTestProbe.requestPlayback(audioFile)) {
-            throw new AssertionError("The SVC test plugin could not start its second audio playback.");
-        }
         try {
-            context.waitFor(client -> "playback_finished".equals(VoiceGameTestProbe.playbackStatus()), 500);
-        } catch (AssertionError ignored) {
-            LOGGER.warn("VOICE_E2E_VOLUME_PLAYBACK_TIMEOUT: second SVC AudioPlayer did not report completion.");
+            if (observedVolume != 0.0D) {
+                throw new AssertionError("SVC test config did not set the entity volume to zero: " + observedVolume);
+            }
+            VoiceGameTestProbe.resetPlaybackObservations();
+            if (!VoiceGameTestProbe.requestPlayback(audioFile)) {
+                throw new AssertionError("The SVC test plugin could not start its second audio playback.");
+            }
+            awaitPlaybackFinished(context, "muted playback");
+            context.waitTicks(20);
+            logAndAssertFrameCounts("muted", false);
+            UUID mutedPlaybackEntityId = VoiceGameTestProbe.receivedEntityId();
+            int finalCaptionCount = ChatglotRuntime.get().voiceCaptionService().captions().captionsForEntity(speakerId).size();
+        int muted = VoiceGameTestProbe.mutedFrameCount();
+        int accepted = VoiceGameTestProbe.acceptedFrameCount();
+            if (!speakerId.equals(mutedPlaybackEntityId)) {
+                throw new AssertionError("The muted SVC playback used a different entity UUID; expected=" + speakerId
+                    + ", received=" + mutedPlaybackEntityId);
+            }
+            if (muted == 0 || muted != VoiceGameTestProbe.entityAudioFrameCount() || accepted != 0
+                || VoiceGameTestProbe.outOfRangeFrameCount() != 0
+                || VoiceGameTestProbe.unavailableEntityFrameCount() != 0
+                || VoiceGameTestProbe.gateRejectedFrameCount() != 0) {
+                throw new AssertionError("Muted SVC frames were not all rejected as muted: received="
+                    + VoiceGameTestProbe.entityAudioFrameCount() + ", muted=" + muted + ", accepted=" + accepted
+                    + ", outOfRange=" + VoiceGameTestProbe.outOfRangeFrameCount()
+                    + ", entityUnavailable=" + VoiceGameTestProbe.unavailableEntityFrameCount()
+                    + ", gateRejected=" + VoiceGameTestProbe.gateRejectedFrameCount());
+            }
+            if (finalCaptionCount != baselineCaptionCount) {
+                throw new AssertionError("A caption was created while the SVC per-entity volume was zero; before="
+                    + baselineCaptionCount + ", after=" + finalCaptionCount);
+            }
+            LOGGER.info("VOICE_E2E_VOLUME_GATE_OK: receivedFrames={}, mutedFrames={}, acceptedFrames=0, captionsBefore={}, captionsAfter={}, restoredVolume={}",
+                VoiceGameTestProbe.entityAudioFrameCount(), muted, baselineCaptionCount, finalCaptionCount, originalVolume);
+        } finally {
+            setSvcEntityVolume(speakerId, originalVolume);
         }
-        context.waitTicks(30);
-        UUID mutedPlaybackEntityId = VoiceGameTestProbe.receivedEntityId();
-        int finalCaptionCount = ChatglotRuntime.get().voiceCaptionService().captions().captionsForEntity(speakerId).size();
-        setSvcEntityVolume(speakerId, 1.0D);
-        if (!speakerId.equals(mutedPlaybackEntityId)) {
-            throw new AssertionError("The muted SVC playback used a different entity UUID; expected=" + speakerId
-                + ", received=" + mutedPlaybackEntityId);
-        }
-        if (finalCaptionCount != baselineCaptionCount) {
-            throw new AssertionError("A caption was created while the SVC per-entity volume was zero; before="
-                + baselineCaptionCount + ", after=" + finalCaptionCount);
-        }
-        LOGGER.info("VOICE_E2E_VOLUME_GATE_OK: SVC entity volume accessor returned 0.0; caption count stayed {}.", baselineCaptionCount);
     }
 
     private static double setSvcEntityVolume(UUID entityId, double volume) {
@@ -352,6 +395,15 @@ public final class VoiceCaptionScreenshotTest {
                 .invoke(null, entityId, volume);
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Could not set the pinned SVC per-entity volume config.", failure);
+        }
+    }
+
+    private static double originalSvcEntityVolume() {
+        try {
+            Class<?> plugin = Class.forName("io.github.chatglot.fabric.gametest.VoiceGameTestVoicechatPlugin");
+            return (double) plugin.getMethod("originalEntityVolumeFromTestConfig").invoke(null);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not read the original SVC per-entity volume config.", failure);
         }
     }
 
@@ -513,20 +565,4 @@ public final class VoiceCaptionScreenshotTest {
         return value.isEmpty() ? null : Path.of(value).toAbsolutePath().normalize();
     }
 
-    private static short[] readWavAs48KhzMono(Path path) {
-        try {
-            AudioFormat target = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED, 48_000, 16, 1, 2, 48_000, false);
-            try (AudioInputStream input = AudioSystem.getAudioInputStream(path.toFile());
-                 AudioInputStream converted = AudioSystem.getAudioInputStream(target, input)) {
-                byte[] bytes = converted.readAllBytes();
-                short[] samples = new short[bytes.length / 2 + 16_000];
-                for (int index = 0; index < bytes.length / 2; index++) {
-                    samples[index] = (short) ((bytes[index * 2] & 0xFF) | (bytes[index * 2 + 1] << 8));
-                }
-                return samples;
-            }
-        } catch (Exception failure) {
-            throw new IllegalStateException("Could not read the generated speech WAV at " + path, failure);
-        }
-    }
 }

@@ -15,12 +15,20 @@ import de.maxhenkel.voicechat.api.events.VoicechatServerStartedEvent;
 import de.maxhenkel.voicechat.api.opus.OpusEncoderMode;
 import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.VoicechatPlugin;
+import io.github.chatglot.ChatglotRuntime;
+import io.github.chatglot.config.ChatglotConfig;
+import io.github.chatglot.voice.VoiceCaptionService;
 import de.maxhenkel.voicechat.gui.onboarding.OnboardingManager;
 import de.maxhenkel.voicechat.voice.client.ClientManager;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
@@ -34,6 +42,7 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,6 +55,7 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
     private static volatile VoicechatConnection playerConnection;
     private static volatile Path requestedAudioFile;
     private static volatile AudioPlayer activePlayer;
+    private static volatile double originalEntityVolume = Double.NaN;
     private static Entity sourceEntity;
 
     @Override
@@ -90,8 +100,79 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
                 VoiceGameTestProbe.clientConnectionChanged(false, false);
             }
         });
-        registration.registerEvent(ClientReceiveSoundEvent.EntitySound.class, event ->
-            VoiceGameTestProbe.entityAudioReceived(event.getEntityId()));
+        registration.registerEvent(ClientReceiveSoundEvent.EntitySound.class, VoiceGameTestVoicechatPlugin::observeEntityAudio);
+    }
+
+    private static void observeEntityAudio(ClientReceiveSoundEvent.EntitySound event) {
+        VoiceGameTestProbe.entityAudioReceived(event.getEntityId());
+        try {
+            VoiceGameTestProbe.classifyEntityAudio(classifyEntityAudio(event));
+        } catch (RuntimeException failure) {
+            VoiceGameTestProbe.classifyEntityAudio(VoiceGameTestProbe.FrameDisposition.GATE_REJECTED);
+            LOGGER.warn("VOICE_E2E_SVC_FRAME_AUDIT_FAILED: could not classify a received entity frame.", failure);
+        }
+    }
+
+    private static VoiceGameTestProbe.FrameDisposition classifyEntityAudio(ClientReceiveSoundEvent.EntitySound event) {
+        // Mirror the production receive predicates; the resulting caption separately proves the production submit and segmentation path.
+        if (!ChatglotRuntime.isInitialized()) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        VoiceCaptionService captions = ChatglotRuntime.get().voiceCaptionService();
+        ChatglotConfig config = ChatglotRuntime.get().configManager().get();
+        if (!captions.isConfiguredForAudio(config)) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+
+        VoicechatClientApi api = event.getVoicechat();
+        if (api.isDisabled() || api.isDisconnected()) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        captions.setVoiceChatConnected(true);
+        if (!captions.isAcceptingAudio()) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        if (event.getId() == null) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+
+        var clientConfig = api.getClientConfig();
+        if (!clientConfig.hasKey("voice_chat_volume")) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        if (clientConfig.getDouble("voice_chat_volume", 1.0D) <= 0.0D) {
+            return VoiceGameTestProbe.FrameDisposition.MUTED;
+        }
+        UUID entityId = event.getEntityId();
+        if (entityId == null) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        if (api.getVolumeConfig().getVolume(entityId) <= 0.0D) {
+            return VoiceGameTestProbe.FrameDisposition.MUTED;
+        }
+
+        Minecraft client = Minecraft.getInstance();
+        if (client.level == null || client.getCameraEntity() == null) {
+            return VoiceGameTestProbe.FrameDisposition.GATE_REJECTED;
+        }
+        Entity speaker = client.level.getEntity(entityId);
+        if (speaker == null) {
+            return VoiceGameTestProbe.FrameDisposition.ENTITY_UNAVAILABLE;
+        }
+        if (!withinRange(client.getCameraEntity().getEyePosition(), speaker.getEyePosition(), event.getDistance())) {
+            return VoiceGameTestProbe.FrameDisposition.OUT_OF_RANGE;
+        }
+        return event.getRawAudio() == null
+            ? VoiceGameTestProbe.FrameDisposition.GATE_REJECTED
+            : VoiceGameTestProbe.FrameDisposition.ACCEPTED;
+    }
+
+    private static boolean withinRange(Vec3 cameraEye, Vec3 speakerEye, float distance) {
+        if (cameraEye == null || speakerEye == null || !Float.isFinite(distance) || distance < 0.0F) {
+            return false;
+        }
+        double limit = distance + 1.0D;
+        return cameraEye.distanceToSqr(speakerEye) <= limit * limit;
     }
 
     private static void requestPlayback(Path audioFile) {
@@ -149,6 +230,7 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
         }
         AudioPlayer previous = activePlayer;
         if (previous != null && !previous.isStopped()) {
+            VoiceGameTestProbe.playbackStatus("previous_player_active");
             return;
         }
         try {
@@ -170,7 +252,62 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
                 level.addFreshEntity(source);
                 sourceEntity = source;
             }
-            // Keep the entity UUID stable so the second playback uses the muted volume entry.
+            Minecraft client = gameClient;
+            MinecraftServer server = client == null ? null : client.getSingleplayerServer();
+            if (client == null || server == null) {
+                VoiceGameTestProbe.playbackStatus("singleplayer_server_unavailable");
+                return;
+            }
+            boolean initializeVolume = Double.isNaN(originalEntityVolume);
+            waitForClientEntity(client, server, source.getId(), source.getUUID(), audioFile, initializeVolume, 100);
+        } catch (Exception failure) {
+            VoiceGameTestProbe.playbackStatus("playback_failed: " + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            LOGGER.error("VOICE_E2E_SVC_FIXTURE_FAILED", failure);
+        }
+    }
+
+    private static void waitForClientEntity(
+        Minecraft client,
+        MinecraftServer server,
+        int entityId,
+        UUID entityUuid,
+        Path audioFile,
+        boolean initializeVolume,
+        int attemptsRemaining
+    ) {
+        CompletableFuture.delayedExecutor(50, TimeUnit.MILLISECONDS).execute(() -> client.execute(() -> {
+            if (client.level != null && client.level.getEntity(entityId) != null) {
+                VoiceGameTestProbe.clientSourceEntityLoaded(true);
+                if (initializeVolume) {
+                    VoicechatClientApi api = clientApi;
+                    if (api == null) {
+                        VoiceGameTestProbe.playbackStatus("client_api_unavailable");
+                        return;
+                    }
+                    originalEntityVolume = api.getVolumeConfig().getVolume(entityUuid);
+                    setEntityVolumeFromTestConfig(entityUuid, 1.0D);
+                }
+                server.execute(() -> sendAudioOnServer(audioFile));
+                return;
+            }
+            if (attemptsRemaining <= 1 || !server.isRunning()) {
+                VoiceGameTestProbe.clientSourceEntityLoaded(false);
+                VoiceGameTestProbe.playbackStatus("entity_not_loaded_client_side");
+                LOGGER.error("VOICE_E2E_SVC_FIXTURE_ENTITY_NOT_LOADED: entity={} after waiting for the client spawn packet.", entityUuid);
+                return;
+            }
+            waitForClientEntity(client, server, entityId, entityUuid, audioFile, initializeVolume, attemptsRemaining - 1);
+        }));
+    }
+
+    private static void sendAudioOnServer(Path audioFile) {
+        VoicechatServerApi api = serverApi;
+        Entity source = sourceEntity;
+        if (api == null || source == null || source.isRemoved()) {
+            VoiceGameTestProbe.playbackStatus("fixture_entity_unavailable");
+            return;
+        }
+        try {
             de.maxhenkel.voicechat.api.Entity apiSource = api.fromEntity(source);
             EntityAudioChannel channel = api.createEntityAudioChannel(UUID.randomUUID(), apiSource);
             if (channel == null) {
@@ -179,17 +316,47 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
             }
             channel.setDistance(64.0F);
             short[] samples = readWavAs48KhzMono(audioFile);
-            AudioPlayer audioPlayer = api.createAudioPlayer(channel, api.createEncoder(OpusEncoderMode.AUDIO), samples);
-            audioPlayer.setOnStopped(() -> VoiceGameTestProbe.playbackStatus("playback_finished"));
+            int expectedFrames = (samples.length + 959) / 960;
+            VoiceGameTestProbe.expectedPlaybackFrames(expectedFrames);
+            AtomicInteger sentFrames = new AtomicInteger();
+            EntityAudioChannel countingChannel = countSentFrames(channel, sentFrames);
+            AudioPlayer audioPlayer = api.createAudioPlayer(
+                countingChannel, api.createEncoder(OpusEncoderMode.AUDIO), samples
+            );
+            audioPlayer.setOnStopped(() -> {
+                VoiceGameTestProbe.playbackStatus("playback_finished");
+                LOGGER.info("VOICE_E2E_SVC_FIXTURE_FINISHED: sentFrames={}, expectedFrames={}, entity={}, channel={}",
+                    sentFrames.get(), expectedFrames, source.getUUID(), channel.getId());
+            });
             activePlayer = audioPlayer;
             VoiceGameTestProbe.playbackStatus("playback_started");
             audioPlayer.startPlaying();
-            LOGGER.info("VOICE_E2E_SVC_FIXTURE_PLAYING: entity={}, channel={}, samples={}",
-                source.getUUID(), channel.getId(), samples.length);
+            LOGGER.info("VOICE_E2E_SVC_FIXTURE_PLAYING: entity={}, channel={}, samples={}, expectedFrames={}, distance={}",
+                source.getUUID(), channel.getId(), samples.length, expectedFrames, channel.getDistance());
         } catch (Exception failure) {
             VoiceGameTestProbe.playbackStatus("playback_failed: " + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             LOGGER.error("VOICE_E2E_SVC_FIXTURE_FAILED", failure);
         }
+    }
+
+    private static EntityAudioChannel countSentFrames(EntityAudioChannel channel, AtomicInteger sentFrames) {
+        return (EntityAudioChannel) Proxy.newProxyInstance(
+            EntityAudioChannel.class.getClassLoader(),
+            new Class<?>[] {EntityAudioChannel.class},
+            (proxy, method, arguments) -> {
+                try {
+                    Object result = method.invoke(channel, arguments);
+                    if ("send".equals(method.getName()) && arguments != null && arguments.length == 1
+                        && arguments[0] instanceof byte[] data && data.length > 0) {
+                        sentFrames.incrementAndGet();
+                        VoiceGameTestProbe.entityAudioSent();
+                    }
+                    return result;
+                } catch (InvocationTargetException failure) {
+                    throw failure.getCause();
+                }
+            }
+        );
     }
 
     public static double setEntityVolumeFromTestConfig(UUID entityId, double volume) {
@@ -200,6 +367,10 @@ public final class VoiceGameTestVoicechatPlugin implements VoicechatPlugin {
         VoicechatClient.PLAYER_VOLUME_CONFIG.setVolume(entityId, volume, "Chatglot voice game test");
         VoicechatClient.PLAYER_VOLUME_CONFIG.saveSync();
         return api.getVolumeConfig().getVolume(entityId);
+    }
+
+    public static double originalEntityVolumeFromTestConfig() {
+        return originalEntityVolume;
     }
 
     public static void bindClient(Minecraft client) {

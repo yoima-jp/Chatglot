@@ -10,7 +10,12 @@ import io.github.chatglot.config.ChatglotConfig;
 import io.github.chatglot.moddeck.ChatglotModDeckConfig;
 import io.github.chatglot.translation.LanguageUtil;
 import io.github.chatglot.translation.TranslationException;
+import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
+import java.util.Locale;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CompletionException;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -46,7 +51,18 @@ public final class ChatglotClientCommands {
                             .then(ClientCommands.literal("on")
                                 .executes(context -> setVoiceRecording(context.getSource(), true)))
                             .then(ClientCommands.literal("off")
-                                .executes(context -> setVoiceRecording(context.getSource(), false)))))
+                                .executes(context -> setVoiceRecording(context.getSource(), false))))
+                        .then(ClientCommands.literal("model")
+                            .then(ClientCommands.literal("list")
+                                .executes(context -> listVoiceModels(context.getSource())))
+                            .then(ClientCommands.literal("install")
+                                .then(ClientCommands.argument("id", StringArgumentType.word())
+                                    .executes(context -> installVoiceModel(context.getSource(),
+                                        StringArgumentType.getString(context, "id")))))
+                            .then(ClientCommands.literal("delete")
+                                .then(ClientCommands.argument("id", StringArgumentType.word())
+                                    .executes(context -> deleteVoiceModel(context.getSource(),
+                                        StringArgumentType.getString(context, "id")))))))
                     .then(ClientCommands.literal("cache")
                         .then(ClientCommands.literal("clear").executes(context -> clearCache(context.getSource()))))
                     .then(ClientCommands.literal("save").executes(context -> saveConfig(context.getSource())))
@@ -232,5 +248,106 @@ public final class ChatglotClientCommands {
             ).withStyle(ChatFormatting.RED));
             return 0;
         }
+    }
+
+    private static int listVoiceModels(FabricClientCommandSource source) {
+        var service = ChatglotRuntime.get().voiceCaptionService();
+        for (LocalSpeechModelCatalog.Model model : LocalSpeechModelCatalog.models()) {
+            var status = service.localSpeechModelStatus(model.id());
+            Component statusText = status.state() == io.github.chatglot.voice.VoiceCaptionService.LocalModelState.UNAVAILABLE
+                ? Component.translatable("chatglot.command.voice.model.status.unavailable", status.reason())
+                : status.state() == io.github.chatglot.voice.VoiceCaptionService.LocalModelState.DOWNLOADING
+                    ? Component.translatable("chatglot.command.voice.model.status.downloading", status.progressPercent())
+                    : Component.translatable("chatglot.command.voice.model.status." + status.state().name().toLowerCase(Locale.ROOT));
+            source.sendFeedback(Component.translatable(
+                "chatglot.command.voice.model.list_entry",
+                model.displayName(),
+                model.id(),
+                formatVoiceModelSize(model.approximateDownloadBytes()),
+                Component.translatable("chatglot.config.voice.local_model.languages." + model.id()).getString(),
+                model.license(),
+                statusText
+            ));
+        }
+        return 1;
+    }
+
+    private static int installVoiceModel(FabricClientCommandSource source, String modelId) {
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            source.sendFeedback(Component.translatable("chatglot.command.voice.model.unknown", modelId)
+                .withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        ChatglotRuntime runtime = ChatglotRuntime.get();
+        Minecraft client = Minecraft.getInstance();
+        source.sendFeedback(Component.translatable(
+            "chatglot.command.voice.model.install_started",
+            model.displayName(),
+            formatVoiceModelSize(model.approximateDownloadBytes())
+        ).withStyle(ChatFormatting.GRAY));
+        Thread worker = new Thread(() -> {
+            AtomicInteger lastReportedPercent = new AtomicInteger(-10);
+            try {
+                runtime.voiceCaptionService().installLocalSpeechModel(modelId, progress -> {
+                    int percent = runtime.voiceCaptionService().localSpeechModelStatus(modelId).progressPercent();
+                    int step = percent / 10 * 10;
+                    if (step >= lastReportedPercent.get() + 10 && lastReportedPercent.getAndSet(step) < step) {
+                        client.execute(() -> ChatOutput.post(Component.translatable(
+                            "chatglot.command.voice.model.install_progress", model.displayName(), step
+                        ).withStyle(ChatFormatting.GRAY)));
+                    }
+                }, () -> Thread.currentThread().isInterrupted());
+                client.execute(() -> ChatOutput.post(Component.translatable(
+                    "chatglot.command.voice.model.install_complete", model.displayName()
+                ).withStyle(ChatFormatting.GREEN)));
+            } catch (CancellationException cancelled) {
+                client.execute(() -> ChatOutput.post(Component.translatable(
+                    "chatglot.command.voice.model.install_cancelled", model.displayName()
+                ).withStyle(ChatFormatting.YELLOW)));
+            } catch (Exception error) {
+                LOGGER.warn("Failed to install local voice model {}: {}", modelId, error.getMessage());
+                client.execute(() -> ChatOutput.post(Component.translatable(
+                    "chatglot.command.voice.model.install_failed", model.displayName(), error.getMessage()
+                ).withStyle(ChatFormatting.RED)));
+            }
+        }, "chatglot-voice-model-install-command");
+        worker.setDaemon(true);
+        worker.start();
+        return 1;
+    }
+
+    private static int deleteVoiceModel(FabricClientCommandSource source, String modelId) {
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            source.sendFeedback(Component.translatable("chatglot.command.voice.model.unknown", modelId)
+                .withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        ChatglotRuntime runtime = ChatglotRuntime.get();
+        Minecraft client = Minecraft.getInstance();
+        source.sendFeedback(Component.translatable("chatglot.command.voice.model.delete_started", model.displayName())
+            .withStyle(ChatFormatting.GRAY));
+        Thread worker = new Thread(() -> {
+            try {
+                runtime.voiceCaptionService().deleteLocalSpeechModel(modelId);
+                client.execute(() -> ChatOutput.post(Component.translatable(
+                    "chatglot.command.voice.model.delete_complete", model.displayName()
+                ).withStyle(ChatFormatting.GREEN)));
+            } catch (Exception error) {
+                LOGGER.warn("Failed to delete local voice model {}: {}", modelId, error.getMessage());
+                client.execute(() -> ChatOutput.post(Component.translatable(
+                    "chatglot.command.voice.model.delete_failed", model.displayName(), error.getMessage()
+                ).withStyle(ChatFormatting.RED)));
+            }
+        }, "chatglot-voice-model-delete-command");
+        worker.setDaemon(true);
+        worker.start();
+        return 1;
+    }
+
+    private static String formatVoiceModelSize(long bytes) {
+        long mib = Math.max(1, Math.round(bytes / (1024.0 * 1024.0)));
+        return mib + " MiB";
     }
 }

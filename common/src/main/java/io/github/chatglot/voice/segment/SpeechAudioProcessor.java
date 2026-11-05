@@ -22,6 +22,10 @@ public final class SpeechAudioProcessor {
         SpeechActivityDetector.Activity activity = detected.get();
         short[] trimmed = new short[activity.endSample() - activity.startSample()];
         System.arraycopy(samples, activity.startSample(), trimmed, 0, trimmed.length);
-        return Optional.of(SpeechLevelNormalizer.normalize(trimmed));
+        // Use the gate's voiced frames so long pauses do not dilute the input level estimate.
+        short[] normalized = activity.voicedSamples() > 0
+            ? SpeechLevelNormalizer.normalize(trimmed, activity.voicedSumSquares(), activity.voicedSamples())
+            : SpeechLevelNormalizer.normalize(trimmed);
+        return Optional.of(normalized);
     }
 }

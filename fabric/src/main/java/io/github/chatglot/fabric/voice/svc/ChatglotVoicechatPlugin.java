@@ -177,7 +177,7 @@ public final class ChatglotVoicechatPlugin implements VoicechatPlugin {
             captions.discardChannel(channelId.toString());
             return;
         }
-        String label = speakerEntity == null ? "Unknown speaker" : speakerEntity.getName().getString();
+        String label = speakerEntity == null ? VoiceSpeaker.UNKNOWN_LABEL : speakerEntity.getName().getString();
         VoiceSpeaker speaker = new VoiceSpeaker(channelId.toString(), entityId, kind, label);
         captions.submitFrame(config, speaker, audio);
     }

@@ -76,7 +76,7 @@ public class ChatglotConfig {
 
     public boolean voiceCaptionsEnabled = false;
     public String voiceRecognitionProvider = "local";
-    public String voiceLocalModelId = "";
+    public String voiceLocalModelId = "whisper-base";
     public String voiceSpeechLanguage = "auto";
     public String voiceApiBaseUrl = VOICE_API_DEFAULT_BASE_URL;
     public String voiceApiKey = "";
@@ -410,10 +410,11 @@ public class ChatglotConfig {
             case "openai_compatible", "gemini" -> voiceRecognitionProvider.trim().toLowerCase(Locale.ROOT);
             default -> "local";
         };
-        if (voiceLocalModelId == null) {
-            voiceLocalModelId = "";
+        if (voiceLocalModelId == null || voiceLocalModelId.isBlank()) {
+            voiceLocalModelId = "whisper-base";
+        } else {
+            voiceLocalModelId = voiceLocalModelId.trim();
         }
-        voiceLocalModelId = voiceLocalModelId.trim();
         if (voiceSpeechLanguage == null || voiceSpeechLanguage.isBlank()) {
             voiceSpeechLanguage = "auto";
         }

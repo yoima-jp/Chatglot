@@ -52,7 +52,7 @@ public final class VoiceCaptionController {
         ChatglotConfig config = runtime.configManager().get();
         VoiceCaptionService captions = runtime.voiceCaptionService();
         captions.configure(config, io.github.chatglot.translation.LanguageUtil.resolveConfiguredTargetLanguage(config.targetLanguage));
-        captions.setWorldPresent(client.level != null && client.player != null);
+        captions.setWorld(client.level, client.level != null && client.player != null);
         showNotices(captions.drainNotices());
     }
 

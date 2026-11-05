@@ -18,6 +18,7 @@ import java.util.Base64;
 public final class GeminiSpeechRecognizer implements SpeechRecognizer {
     private static final String PROVIDER_ID = "gemini";
     private static final String DISPLAY_NAME = "Gemini voice transcription";
+    public static final String API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
     private static final String INSTRUCTION = "Transcribe the audio verbatim, preserving the spoken words. "
         + "Return only JSON with keys transcript and detected_language. "
         + "detected_language must be an ISO 639-1 language code, or null when uncertain.";
@@ -57,8 +58,7 @@ public final class GeminiSpeechRecognizer implements SpeechRecognizer {
         HttpRequest request;
         try {
             String model = URLEncoder.encode(settings.geminiModel(), StandardCharsets.UTF_8).replace("+", "%20");
-            URI uri = URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + model
-                + ":generateContent");
+            URI uri = URI.create(API_BASE_URL + "/models/" + model + ":generateContent");
             request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(settings.timeoutSeconds()))
                 .header("Content-Type", "application/json")

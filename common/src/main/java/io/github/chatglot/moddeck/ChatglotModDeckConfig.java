@@ -1034,13 +1034,7 @@ function jsonResponse(data) {
         if (model == null) {
             return ConfigText.translatable("chatglot.config.voice.local_model.none");
         }
-        return ConfigText.literal(Component.translatable(
-            "chatglot.config.voice.local_model.option",
-            model.displayName(),
-            formatVoiceModelSize(model.approximateDownloadBytes()),
-            Component.translatable("chatglot.config.voice.local_model.languages." + model.id()).getString(),
-            model.license()
-        ).getString());
+        return ConfigText.literal(model.displayName());
     }
 
     private static ConfigText voiceModelStatusText(ChatglotRuntime runtime, ChatglotConfig config) {

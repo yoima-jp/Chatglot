@@ -98,6 +98,7 @@ public final class ChatInputTranslationScreenshotTest implements FabricClientGam
                 throw new IllegalStateException("Clicking the preview should apply the translation.");
             }
             context.takeScreenshot("09-click-applied");
+            VoiceCaptionScreenshotTest.runInCurrentWorld(context);
         }
         } finally {
             FakeProvider.releaseFirstRequest();

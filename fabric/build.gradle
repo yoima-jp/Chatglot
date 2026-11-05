@@ -63,3 +63,102 @@ tasks.named('jar') {
         exclude 'META-INF/*.DSA'
     }
 }
+
+// Voice-caption game-test dependencies stay outside the release mod's configurations.
+def voiceGameTestSvcEnabled = providers.gradleProperty('voice_gametest_svc_enabled')
+    .map { it.toBoolean() }
+    .getOrElse(false)
+def voiceGameTestSvcVersionId = rootProject.voice_gametest_svc_version
+def voiceGameTestSvcJar = layout.buildDirectory.file(
+    "voice-gametest-deps/voicechat-fabric-${rootProject.voice_gametest_svc_display_version}.jar"
+).get().asFile
+def voiceGameTestAudio = layout.buildDirectory.file('voice-gametest/test-speech.wav').get().asFile
+def voiceGameTestSvcUrl = "https://cdn.modrinth.com/data/9eGKb6K1/versions/${voiceGameTestSvcVersionId}/voicechat-fabric-${rootProject.voice_gametest_svc_display_version.replace('+', '%2B')}.jar"
+def downloadVoiceGameTestSvc = tasks.register('downloadVoiceGameTestSvc') {
+    inputs.property('modrinthVersionId', voiceGameTestSvcVersionId)
+    inputs.property('sha512', rootProject.voice_gametest_svc_sha512)
+    outputs.file(voiceGameTestSvcJar)
+    outputs.upToDateWhen {
+        voiceGameTestSvcJar.isFile()
+            && java.security.MessageDigest.getInstance('SHA-512')
+                .digest(voiceGameTestSvcJar.bytes).encodeHex().toString() == rootProject.voice_gametest_svc_sha512
+    }
+    doLast {
+        def sha512 = { File input ->
+            java.security.MessageDigest.getInstance('SHA-512').digest(input.bytes).encodeHex().toString()
+        }
+        if (voiceGameTestSvcJar.isFile() && sha512(voiceGameTestSvcJar) == rootProject.voice_gametest_svc_sha512) {
+            return
+        }
+        voiceGameTestSvcJar.parentFile.mkdirs()
+        File part = new File(voiceGameTestSvcJar.parentFile, voiceGameTestSvcJar.name + '.part')
+        part.delete()
+        try {
+            URLConnection connection = new URL(voiceGameTestSvcUrl).openConnection()
+            connection.connectTimeout = 30000
+            connection.readTimeout = 180000
+            connection.inputStream.withCloseable { input ->
+                java.nio.file.Files.copy(input, part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            String actualSha512 = sha512(part)
+            if (actualSha512 != rootProject.voice_gametest_svc_sha512) {
+                throw new GradleException("Simple Voice Chat game-test checksum mismatch: expected ${rootProject.voice_gametest_svc_sha512}, got ${actualSha512}")
+            }
+            java.nio.file.Files.move(part.toPath(), voiceGameTestSvcJar.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (Exception failure) {
+            part.delete()
+            throw failure
+        }
+    }
+}
+
+dependencies {
+    gametestCompileOnly files(voiceGameTestSvcJar)
+}
+
+tasks.named('compileGametestJava') {
+    dependsOn downloadVoiceGameTestSvc
+}
+
+if (voiceGameTestSvcEnabled) {
+    def generateVoiceGameTestAudio = tasks.register('generateVoiceGameTestAudio', Exec) {
+        outputs.file(voiceGameTestAudio)
+        environment 'CHATGLOT_VOICE_GAMETEST_AUDIO', voiceGameTestAudio.absolutePath
+        commandLine 'powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '''
+$ErrorActionPreference = 'Stop'
+$InputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+Add-Type -AssemblyName System.Speech
+$synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+try {
+    $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+        48000,
+        [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
+        [System.Speech.AudioFormat.AudioChannel]::Mono
+    )
+    $synth.SetOutputToWaveFile($env:CHATGLOT_VOICE_GAMETEST_AUDIO, $format)
+    $synth.Speak('Hello, this is a voice caption test.')
+} finally {
+    $synth.Dispose()
+}
+'''
+    }
+
+    tasks.named('runClientGameTest') {
+        dependsOn downloadVoiceGameTestSvc, generateVoiceGameTestAudio
+        classpath += files(voiceGameTestSvcJar)
+        systemProperty('chatglot.voice.gametest.audio', voiceGameTestAudio.absolutePath)
+    }
+}
+
+tasks.named('runClientGameTest') {
+    def modelDirectory = providers.gradleProperty('voice_gametest_model_dir')
+        .map { it.trim() }
+        .filter { !it.isEmpty() }
+        .orElse(providers.systemProperty('chatglot.voice.gametest.model-dir'))
+        .getOrElse('')
+    systemProperty('chatglot.voice.gametest.model-dir', modelDirectory)
+    if (!voiceGameTestSvcEnabled) {
+        jvmArgs '-Xlog:class+load=info:file=voice-gametest-classload.log'
+    }
+}

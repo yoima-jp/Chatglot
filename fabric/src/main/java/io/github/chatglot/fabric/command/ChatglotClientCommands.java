@@ -11,10 +11,13 @@ import io.github.chatglot.moddeck.ChatglotModDeckConfig;
 import io.github.chatglot.translation.LanguageUtil;
 import io.github.chatglot.translation.TranslationException;
 import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.fabricmc.loader.api.FabricLoader;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -47,6 +50,8 @@ public final class ChatglotClientCommands {
                     .then(ClientCommands.literal("config").executes(context -> openConfig(context.getSource())))
                     .then(ClientCommands.literal("diagnose").executes(context -> diagnose(context.getSource())))
                     .then(ClientCommands.literal("voice")
+                        .then(ClientCommands.literal("status")
+                            .executes(context -> voiceStatus(context.getSource())))
                         .then(ClientCommands.literal("record")
                             .then(ClientCommands.literal("on")
                                 .executes(context -> setVoiceRecording(context.getSource(), true)))
@@ -155,6 +160,92 @@ public final class ChatglotClientCommands {
             client.execute(() -> startDiagnosis(runtime, client, config));
         }
         return 1;
+    }
+
+    private static int voiceStatus(FabricClientCommandSource source) {
+        ChatglotRuntime runtime = ChatglotRuntime.get();
+        ChatglotConfig config = runtime.configManager().get();
+        config.sanitize();
+        boolean voiceChatDetected = FabricLoader.getInstance().isModLoaded("voicechat");
+        var status = runtime.voiceCaptionService().diagnostics(config, voiceChatDetected);
+        Component yes = Component.translatable("chatglot.command.voice.status.yes");
+        Component no = Component.translatable("chatglot.command.voice.status.no");
+
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.feature", status.enabled() ? yes : no
+        ));
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.svc",
+            status.voiceChatDetected() ? yes : no,
+            status.voiceChatApiCompatible() ? yes : no,
+            status.voiceChatConnected() ? yes : no
+        ));
+        Component provider = Component.translatable("chatglot.config.voice.provider." + status.recognitionProvider());
+        if ("local".equals(status.recognitionProvider())) {
+            String modelName = LocalSpeechModelCatalog.find(status.localModelId())
+                .map(LocalSpeechModelCatalog.Model::displayName)
+                .orElseGet(() -> status.localModelId().isBlank()
+                    ? Component.translatable("chatglot.config.voice.local_model.none").getString()
+                    : status.localModelId());
+            ChatOutput.post(Component.translatable(
+                "chatglot.command.voice.status.recognition.local",
+                provider,
+                modelName,
+                status.localModelInstalled() ? yes : no,
+                localEngineStatus(status.localSpeechStatus())
+            ));
+        } else {
+            ChatOutput.post(Component.translatable(
+                "chatglot.command.voice.status.recognition.api",
+                provider,
+                redactBaseUrl(status.apiBaseUrl()),
+                status.apiModel()
+            ));
+        }
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.translation",
+            TranslationErrorMessages.providerName(status.translationProvider())
+        ));
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.gate",
+            status.gateAccepted(),
+            status.gateRejected(),
+            status.mutedFrames(),
+            status.outOfRangeFrames()
+        ));
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.processing",
+            status.recognized(),
+            status.translated(),
+            status.queueDropped()
+        ));
+        return 1;
+    }
+
+    private static Component localEngineStatus(io.github.chatglot.voice.VoiceCaptionService.LocalSpeechStatus status) {
+        return switch (status.state()) {
+            case NOT_SELECTED -> Component.translatable("chatglot.command.voice.model.status.not_selected");
+            case NOT_INSTALLED -> Component.translatable("chatglot.command.voice.model.status.not_installed");
+            case DOWNLOADING -> Component.translatable(
+                "chatglot.command.voice.model.status.downloading", status.progressPercent()
+            );
+            case INSTALLED -> Component.translatable("chatglot.command.voice.model.status.installed");
+            case LOADING -> Component.translatable("chatglot.command.voice.model.status.loading");
+            case READY -> Component.translatable("chatglot.command.voice.model.status.ready");
+            case UNAVAILABLE -> Component.translatable("chatglot.command.voice.model.status.unavailable", status.reason());
+        };
+    }
+
+    private static String redactBaseUrl(String baseUrl) {
+        try {
+            URI uri = URI.create(baseUrl);
+            if (uri.getRawUserInfo() == null && uri.getRawQuery() == null && uri.getRawFragment() == null) {
+                return baseUrl;
+            }
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath(), null, null).toString();
+        } catch (IllegalArgumentException | URISyntaxException invalidUrl) {
+            return "[invalid URL]";
+        }
     }
 
     private static void startDiagnosis(ChatglotRuntime runtime, Minecraft client, ChatglotConfig config) {

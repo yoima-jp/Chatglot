@@ -17,6 +17,7 @@ import io.github.chatglot.voice.stt.VoiceRecognitionSettings;
 import io.github.chatglot.voice.stt.WaveAudio;
 import io.github.chatglot.voice.local.LocalSpeechEngine;
 import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
+import io.github.chatglot.voice.segment.RmsSpeechActivityDetector;
 import io.github.chatglot.voice.local.LocalSpeechModelInstaller;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -66,9 +67,16 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final ConcurrentHashMap<String, AtomicLong> channelSequences = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicLong> discardSequences = new ConcurrentHashMap<>();
     private final AtomicLong generation = new AtomicLong();
+    private final AtomicLong gateAcceptedCount = new AtomicLong();
+    private final AtomicLong gateRejectedCount = new AtomicLong();
+    private final AtomicLong mutedFrameCount = new AtomicLong();
+    private final AtomicLong outOfRangeFrameCount = new AtomicLong();
+    private final AtomicLong recognizedCount = new AtomicLong();
+    private final AtomicLong translatedCount = new AtomicLong();
+    private final AtomicLong queueDropCount = new AtomicLong();
     private final AtomicReference<Session> invalidatedSession = new AtomicReference<>();
     private final AtomicInteger translationsInFlight = new AtomicInteger();
-    private final AudioSegmenter segmenter = new AudioSegmenter();
+    private final AudioSegmenter segmenter;
     private final ThreadPoolExecutor recognitionExecutor;
     // Config callbacks run on the game thread, so installed-model checks, native startup, and release are dispatched here.
     private final java.util.concurrent.ExecutorService localEngineLifecycleExecutor;
@@ -87,6 +95,7 @@ public final class VoiceCaptionService implements AutoCloseable {
     private volatile int localSpeechModelInstallPercent;
     private volatile Thread activeRecognitionThread;
     private volatile boolean worldPresent;
+    private volatile Object worldIdentity;
     private volatile boolean voiceChatConnected;
     private volatile boolean recording;
     private volatile boolean compatibilityDisabled;
@@ -106,6 +115,11 @@ public final class VoiceCaptionService implements AutoCloseable {
         this.languageDetectorService = languageDetectorService;
         this.recordingsDirectory = gameDir.resolve("chatglot").resolve("voice-recordings");
         this.localSpeechModelInstaller = new LocalSpeechModelInstaller(gameDir.resolve("chatglot").resolve("voice-models"));
+        this.segmenter = new AudioSegmenter(
+            new RmsSpeechActivityDetector(),
+            gateAcceptedCount::addAndGet,
+            gateRejectedCount::addAndGet
+        );
         ThreadFactory recognitionFactory = runnable -> lowPriorityThread(runnable, "chatglot-voice-recognition");
         recognitionExecutor = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -172,14 +186,60 @@ public final class VoiceCaptionService implements AutoCloseable {
         }
     }
 
-    public void setWorldPresent(boolean present) {
-        if (worldPresent == present) {
+    public void setWorld(Object identity, boolean present) {
+        if (worldIdentity == identity && worldPresent == present) {
             return;
         }
+        // Levels can be replaced directly without a null tick, so identity changes invalidate old recognition results.
+        worldIdentity = identity;
         worldPresent = present;
         recording = false;
         // Keep the selected local model loaded across worlds; only pending utterances are invalidated.
         invalidatePendingWork(true);
+    }
+
+    public VoiceDiagnostics diagnostics(ChatglotConfig config, boolean voiceChatDetected) {
+        String provider = config.voiceRecognitionProvider;
+        String modelId = config.voiceLocalModelId;
+        LocalSpeechStatus localStatus = "local".equals(provider) ? localSpeechModelStatus(modelId) : null;
+        String apiBaseUrl = switch (provider) {
+            case "openai_compatible" -> config.voiceApiBaseUrl;
+            case "gemini" -> GeminiSpeechRecognizer.API_BASE_URL;
+            default -> "";
+        };
+        String apiModel = switch (provider) {
+            case "openai_compatible" -> config.voiceApiModel;
+            case "gemini" -> config.voiceGeminiModel;
+            default -> "";
+        };
+        return new VoiceDiagnostics(
+            config.enabled && config.voiceCaptionsEnabled,
+            voiceChatDetected,
+            voiceChatDetected && !compatibilityDisabled,
+            voiceChatConnected,
+            provider,
+            modelId,
+            "local".equals(provider) && localSpeechModelInstaller.isInstalled(modelId),
+            localStatus,
+            apiBaseUrl,
+            apiModel,
+            config.provider,
+            gateAcceptedCount.get(),
+            gateRejectedCount.get(),
+            mutedFrameCount.get(),
+            outOfRangeFrameCount.get(),
+            recognizedCount.get(),
+            translatedCount.get(),
+            queueDropCount.get()
+        );
+    }
+
+    public void recordMutedAudioFrame() {
+        mutedFrameCount.incrementAndGet();
+    }
+
+    public void recordOutOfRangeAudioFrame() {
+        outOfRangeFrameCount.incrementAndGet();
     }
 
     public void setVoiceChatConnected(boolean connected) {
@@ -229,6 +289,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (incomingAudio.offer(frame)) {
             return true;
         }
+        queueDropCount.incrementAndGet();
         markChannelDiscarded(channelId);
         return false;
     }
@@ -396,6 +457,28 @@ public final class VoiceCaptionService implements AutoCloseable {
     public record LocalSpeechStatus(LocalModelState state, String reason, int progressPercent) {
     }
 
+    public record VoiceDiagnostics(
+        boolean enabled,
+        boolean voiceChatDetected,
+        boolean voiceChatApiCompatible,
+        boolean voiceChatConnected,
+        String recognitionProvider,
+        String localModelId,
+        boolean localModelInstalled,
+        LocalSpeechStatus localSpeechStatus,
+        String apiBaseUrl,
+        String apiModel,
+        String translationProvider,
+        long gateAccepted,
+        long gateRejected,
+        long mutedFrames,
+        long outOfRangeFrames,
+        long recognized,
+        long translated,
+        long queueDropped
+    ) {
+    }
+
     public void disableForUnsupportedVoiceApi() {
         if (compatibilityDisabled) {
             return;
@@ -502,11 +585,14 @@ public final class VoiceCaptionService implements AutoCloseable {
                 return;
             }
             if (recognitionExecutor.getQueue().remainingCapacity() == 0) {
-                recognitionExecutor.getQueue().poll();
+                if (recognitionExecutor.getQueue().poll() != null) {
+                    queueDropCount.incrementAndGet();
+                }
             }
             try {
                 recognitionExecutor.execute(() -> recognize(requestedSession, utterance));
             } catch (RuntimeException error) {
+                queueDropCount.incrementAndGet();
                 LOGGER.debug("Voice caption recognition queue rejected an utterance", error);
             }
         }
@@ -532,6 +618,7 @@ public final class VoiceCaptionService implements AutoCloseable {
             if (text.isBlank()) {
                 return;
             }
+            recognizedCount.incrementAndGet();
             String sourceLanguage = result.detectedLanguage();
             if (sourceLanguage == null || sourceLanguage.isBlank()) {
                 try {
@@ -567,6 +654,7 @@ public final class VoiceCaptionService implements AutoCloseable {
             }
             if (translationsInFlight.incrementAndGet() > MAX_VOICE_TRANSLATIONS_IN_FLIGHT) {
                 translationsInFlight.decrementAndGet();
+                queueDropCount.incrementAndGet();
                 completeIfCurrent(requestedSession, utterance.id(), null, VoiceCaption.State.ERROR);
                 return;
             }
@@ -593,6 +681,9 @@ public final class VoiceCaptionService implements AutoCloseable {
                     enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, error);
                 } else {
                     var translated = (io.github.chatglot.translation.TranslationResult) translation;
+                    if (translated.translatedText() != null && !translated.translatedText().isBlank()) {
+                        translatedCount.incrementAndGet();
+                    }
                     completeIfCurrent(requestedSession, utterance.id(), translated.translatedText(), VoiceCaption.State.DONE);
                 }
             });
@@ -807,7 +898,7 @@ public final class VoiceCaptionService implements AutoCloseable {
                     LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(requestedModelId)
                         .orElseThrow(() -> new IllegalArgumentException("Unknown local speech model: " + requestedModelId));
                     LocalSpeechEngine engine = LocalSpeechEngine.start(
-                        localSpeechModelInstaller.modelDirectory(requestedModelId), model
+                        localSpeechModelInstaller.modelDirectory(requestedModelId), model, queueDropCount::addAndGet
                     );
                     if (stopped || !requestedModelId.equals(requestedLocalSpeechModelId)) {
                         engine.close();

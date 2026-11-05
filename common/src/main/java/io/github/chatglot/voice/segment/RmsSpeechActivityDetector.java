@@ -26,13 +26,16 @@ public final class RmsSpeechActivityDetector implements SpeechActivityDetector {
 
         int frameCount = (length + frameLength - 1) / frameLength;
         double[] frameRms = new double[frameCount];
+        long[] frameSumSquares = new long[frameCount];
         double[] signalFrameRms = new double[frameCount];
         int signalFrameCount = 0;
         for (int frame = 0; frame < frameCount; frame++) {
             int frameStart = frame * frameLength;
             int frameSize = Math.min(frameLength, length - frameStart);
-            double rms = rms(samples, offset + frameStart, frameSize);
+            long sumSquares = sumSquares(samples, offset + frameStart, frameSize);
+            double rms = Math.sqrt(sumSquares / (double) frameSize);
             frameRms[frame] = rms;
+            frameSumSquares[frame] = sumSquares;
             if (rms >= DIGITAL_SILENCE_RMS_FLOOR) {
                 signalFrameRms[signalFrameCount++] = rms;
             }
@@ -53,6 +56,7 @@ public final class RmsSpeechActivityDetector implements SpeechActivityDetector {
         int firstVoicedSample = -1;
         int lastVoicedSample = -1;
         int voicedSamples = 0;
+        long voicedSumSquares = 0;
         for (int frame = 0; frame < frameCount; frame++) {
             if (frameRms[frame] < voicedFrameFloor) {
                 continue;
@@ -64,20 +68,21 @@ public final class RmsSpeechActivityDetector implements SpeechActivityDetector {
             }
             lastVoicedSample = frameEnd;
             voicedSamples += frameEnd - frameStart;
+            voicedSumSquares += frameSumSquares[frame];
         }
         if (voicedSamples < SAMPLE_RATE_16K * MINIMUM_VOICED_MILLIS / 1_000) {
             return Optional.empty();
         }
-        return Optional.of(new Activity(firstVoicedSample, lastVoicedSample));
+        return Optional.of(new Activity(firstVoicedSample, lastVoicedSample, voicedSumSquares, voicedSamples));
     }
 
-    private static double rms(short[] samples, int offset, int length) {
+    private static long sumSquares(short[] samples, int offset, int length) {
         long sumSquares = 0;
         for (int index = offset; index < offset + length; index++) {
             long sample = samples[index];
             sumSquares += sample * sample;
         }
-        return Math.sqrt(sumSquares / (double) length);
+        return sumSquares;
     }
 
     private static double percentile(double[] sorted, double percentile) {

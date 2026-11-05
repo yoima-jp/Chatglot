@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongConsumer;
 
 public final class AudioSegmenter {
     public static final long GAP_TIMEOUT_NANOS = 600_000_000L;
@@ -16,14 +17,26 @@ public final class AudioSegmenter {
     private static final int MAX_INPUT_SAMPLES = INPUT_RATE * MAX_UTTERANCE_MILLIS / 1_000;
 
     private final SpeechActivityDetector activityDetector;
+    private final LongConsumer gateAccepted;
+    private final LongConsumer gateRejected;
     private final Map<String, ChannelBuffer> channels = new HashMap<>();
 
     public AudioSegmenter() {
-        this(new RmsSpeechActivityDetector());
+        this(new RmsSpeechActivityDetector(), ignored -> {}, ignored -> {});
     }
 
     public AudioSegmenter(SpeechActivityDetector activityDetector) {
+        this(activityDetector, ignored -> {}, ignored -> {});
+    }
+
+    public AudioSegmenter(
+        SpeechActivityDetector activityDetector,
+        LongConsumer gateAccepted,
+        LongConsumer gateRejected
+    ) {
         this.activityDetector = activityDetector;
+        this.gateAccepted = gateAccepted;
+        this.gateRejected = gateRejected;
     }
 
     public synchronized List<VoiceUtterance> accept(VoiceAudioFrame frame) {
@@ -86,9 +99,13 @@ public final class AudioSegmenter {
     private void addIfSpeech(List<VoiceUtterance> completed, ChannelBuffer buffer) {
         short[] input = buffer.samples.toShortArray();
         short[] downsampled = PcmResampler.downsample48kTo16k(input);
-        SpeechAudioProcessor.process(downsampled, activityDetector).ifPresent(processed ->
-            completed.add(new VoiceUtterance(buffer.speaker, processed, "", System.currentTimeMillis()))
-        );
+        var processed = SpeechAudioProcessor.process(downsampled, activityDetector);
+        if (processed.isPresent()) {
+            gateAccepted.accept(1L);
+            completed.add(new VoiceUtterance(buffer.speaker, processed.get(), "", System.currentTimeMillis()));
+        } else {
+            gateRejected.accept(1L);
+        }
     }
 
     private static final class ChannelBuffer {

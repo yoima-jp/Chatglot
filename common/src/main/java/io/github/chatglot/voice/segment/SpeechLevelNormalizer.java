@@ -13,16 +13,22 @@ public final class SpeechLevelNormalizer {
     private SpeechLevelNormalizer() {}
 
     public static short[] normalize(short[] samples) {
+        long sumSquares = 0L;
+        for (short sample : samples) {
+            sumSquares += sample * (long) sample;
+        }
+        return normalize(samples, sumSquares, samples.length);
+    }
+
+    static short[] normalize(short[] samples, long levelSumSquares, int levelSamples) {
         if (samples.length == 0) {
             return samples.clone();
         }
-        double sumSquares = 0.0;
         int peak = 0;
         for (short sample : samples) {
-            sumSquares += sample * (double) sample;
             peak = Math.max(peak, Math.abs((int) sample));
         }
-        double rms = Math.sqrt(sumSquares / samples.length);
+        double rms = levelSamples <= 0 ? 0.0 : Math.sqrt(levelSumSquares / (double) levelSamples);
         if (rms < MINIMUM_INPUT_RMS || peak == 0) {
             return samples.clone();
         }

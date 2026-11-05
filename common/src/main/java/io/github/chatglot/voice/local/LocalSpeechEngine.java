@@ -15,14 +15,19 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * One serialized, in-process sherpa-onnx recognizer. JNI creation, decode, stream release,
@@ -40,6 +45,9 @@ public final class LocalSpeechEngine implements AutoCloseable {
     private static final int SAMPLE_RATE = 16_000;
     private static final int DEFAULT_THREADS = 2;
     private static final int MAX_THREADS = 4;
+    // The engine keeps at most one decode behind initialization or active JNI work.
+    private static final int ENGINE_QUEUE_CAPACITY = 1;
+    private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/LocalSpeech");
     private static final Set<String> WHISPER_SHORT_HALLUCINATIONS = Set.of(
         "thank you for watching",
         "thanks for watching",
@@ -53,24 +61,37 @@ public final class LocalSpeechEngine implements AutoCloseable {
     private final Path modelDirectory;
     private final LocalSpeechModelCatalog.ModelSpec modelSpec;
     private final int numThreads;
-    private final ExecutorService engineThread;
+    private final LongConsumer droppedTranscriptionListener;
+    private final ThreadPoolExecutor engineThread;
     private final Object submissionLock = new Object();
     private final CompletableFuture<Void> initialized = new CompletableFuture<>();
+    private final AtomicLong droppedTranscriptions = new AtomicLong();
     private volatile State state = State.STARTING;
     private volatile String unavailableReason;
     private OfflineRecognizer recognizer;
     private boolean closeSubmitted;
     private Future<?> releaseTask;
 
-    private LocalSpeechEngine(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec, int numThreads) {
+    private LocalSpeechEngine(
+        Path modelDirectory,
+        LocalSpeechModelCatalog.ModelSpec modelSpec,
+        int numThreads,
+        LongConsumer droppedTranscriptionListener
+    ) {
         this.modelDirectory = Objects.requireNonNull(modelDirectory, "modelDirectory").toAbsolutePath().normalize();
         this.modelSpec = Objects.requireNonNull(modelSpec, "modelSpec");
         this.numThreads = Math.clamp(numThreads, 1, MAX_THREADS);
-        this.engineThread = Executors.newSingleThreadExecutor(task -> {
-            Thread thread = new Thread(task, "Chatglot-local-speech-engine");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.droppedTranscriptionListener = Objects.requireNonNull(droppedTranscriptionListener, "droppedTranscriptionListener");
+        this.engineThread = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(ENGINE_QUEUE_CAPACITY),
+            task -> {
+                Thread thread = new Thread(task, "Chatglot-local-speech-engine");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy()
+        );
         engineThread.execute(this::initializeOnEngineThread);
     }
 
@@ -80,12 +101,30 @@ public final class LocalSpeechEngine implements AutoCloseable {
         return start(modelDirectory, model.spec(), numThreads);
     }
 
+    public static LocalSpeechEngine start(
+        Path modelDirectory,
+        LocalSpeechModelCatalog.Model model,
+        LongConsumer droppedTranscriptionListener
+    ) {
+        Objects.requireNonNull(model, "model");
+        return start(modelDirectory, model.spec(), DEFAULT_THREADS, droppedTranscriptionListener);
+    }
+
     public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.Model model) {
         return start(modelDirectory, model, DEFAULT_THREADS);
     }
 
     public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec, int numThreads) {
-        return new LocalSpeechEngine(modelDirectory, modelSpec, numThreads);
+        return start(modelDirectory, modelSpec, numThreads, ignored -> {});
+    }
+
+    public static LocalSpeechEngine start(
+        Path modelDirectory,
+        LocalSpeechModelCatalog.ModelSpec modelSpec,
+        int numThreads,
+        LongConsumer droppedTranscriptionListener
+    ) {
+        return new LocalSpeechEngine(modelDirectory, modelSpec, numThreads, droppedTranscriptionListener);
     }
 
     public static LocalSpeechEngine start(Path modelDirectory, LocalSpeechModelCatalog.ModelSpec modelSpec) {
@@ -135,13 +174,24 @@ public final class LocalSpeechEngine implements AutoCloseable {
             try {
                 result = engineThread.submit(() -> transcribeOnEngineThread(stableSamples, languageHintOrNull));
             } catch (RejectedExecutionException closing) {
+                long dropped = droppedTranscriptions.incrementAndGet();
+                droppedTranscriptionListener.accept(1L);
+                if (dropped == 1) {
+                    LOGGER.warn("Dropping local voice utterances because the bounded engine task queue is full");
+                }
                 return emptyTranscript();
             }
         }
         try {
             return result.get();
         } catch (InterruptedException interrupted) {
+            // Cancel only queued work; an active JNI decode stays serialized on the engine thread.
+            if (result.cancel(false)) {
+                engineThread.remove((Runnable) result);
+            }
             Thread.currentThread().interrupt();
+            return emptyTranscript();
+        } catch (CancellationException cancelled) {
             return emptyTranscript();
         } catch (ExecutionException failure) {
             markUnavailable(failure.getCause());
@@ -345,6 +395,11 @@ public final class LocalSpeechEngine implements AutoCloseable {
             if (!closeSubmitted) {
                 closeSubmitted = true;
                 state = State.CLOSING;
+                for (Runnable queuedTask : engineThread.getQueue()) {
+                    if (queuedTask instanceof Future<?> queuedFuture && queuedFuture.cancel(false)) {
+                        engineThread.remove(queuedTask);
+                    }
+                }
                 releaseTask = engineThread.submit(this::releaseOnEngineThread);
                 engineThread.shutdown();
             }

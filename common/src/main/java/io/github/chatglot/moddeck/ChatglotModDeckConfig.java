@@ -17,6 +17,8 @@ import io.github.chatglot.translation.LanguageUtil;
 import io.github.chatglot.translation.provider.codex.CodexOAuthService;
 import io.github.chatglot.translation.provider.codex.CodexTokenStore;
 import io.github.chatglot.util.ExternalLinkOpener;
+import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
+import io.github.chatglot.voice.VoiceCaptionService;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
@@ -34,6 +36,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -267,6 +273,8 @@ function jsonResponse(data) {
 
     private static volatile Component localBackendStatusMessage = Component.empty();
     private static volatile String lastLocalBackendChatMessage = "";
+    private static volatile VoiceModelDownloadAction activeVoiceModelDownload;
+    private static final AtomicLong voiceModelStatusWatchGeneration = new AtomicLong();
 
     // ModDeck option IDs must match [a-z0-9_.-]. Keep them stable so existing
     // storage/JSON keys and presets do not move unexpectedly.
@@ -322,7 +330,10 @@ function jsonResponse(data) {
     /** Rebuilds runtime-dependent choices immediately before opening the screen. */
     public static void refreshRegistration() {
         ChatglotRuntime runtime = ChatglotRuntime.get();
-        ConfigScreenApi.registerOrReplace(buildMainDefinition(runtime, runtime.configManager().get()));
+        ChatglotConfig config = runtime.configManager().get();
+        var statusAtBuild = runtime.voiceCaptionService().localSpeechModelStatus(config.voiceLocalModelId);
+        ConfigScreenApi.registerOrReplace(buildMainDefinition(runtime, config));
+        watchVoiceModelStatusAfterScreenOpens(runtime, config, config.voiceLocalModelId, statusAtBuild);
     }
 
     private static ConfigDefinition buildMainDefinition(ChatglotRuntime runtime, ChatglotConfig config) {
@@ -569,8 +580,16 @@ function jsonResponse(data) {
             stringCodec(),
             value -> ConfigText.translatable("chatglot.config.voice.provider." + value)
         );
-        StringOption voiceLocalModelId = stringOption(
-            "voice_local_model_id", "chatglot.config.voice.local_model", config.voiceLocalModelId, 128
+        List<String> selectableVoiceLocalModels = new ArrayList<>();
+        selectableVoiceLocalModels.add("");
+        LocalSpeechModelCatalog.models().forEach(model -> selectableVoiceLocalModels.add(model.id()));
+        SelectorOption<String> voiceLocalModelId = selectorOption(
+            "voice_local_model_id",
+            "chatglot.config.voice.local_model",
+            selectableVoiceLocalModels.contains(config.voiceLocalModelId) ? config.voiceLocalModelId : "",
+            selectableVoiceLocalModels,
+            stringCodec(),
+            ChatglotModDeckConfig::voiceModelOptionLabel
         );
         StringOption voiceSpeechLanguage = stringOption(
             "voice_speech_language", "chatglot.config.voice.speech_language", config.voiceSpeechLanguage, 32
@@ -605,6 +624,22 @@ function jsonResponse(data) {
         BooleanOption voiceTranslate = booleanOption(
             "voice_translate", "chatglot.config.voice.translate", config.voiceTranslate
         );
+
+        voiceCaptionsEnabled.onChanged(value -> {
+            config.voiceCaptionsEnabled = value;
+            configureVoiceCaptions(runtime, config);
+            refreshVoiceModelStatusScreen();
+        });
+        voiceRecognitionProvider.onChanged(value -> {
+            config.voiceRecognitionProvider = value;
+            configureVoiceCaptions(runtime, config);
+            refreshVoiceModelStatusScreen();
+        });
+        voiceLocalModelId.onChanged(value -> {
+            config.voiceLocalModelId = value;
+            configureVoiceCaptions(runtime, config);
+            refreshVoiceModelStatusScreen();
+        });
 
         return ConfigDefinition.builder(ChatglotConstants.MOD_ID)
             // The Mod Deck context already communicates that this is a settings screen. Keep the
@@ -644,6 +679,18 @@ function jsonResponse(data) {
             .addOption(voiceCaptionsEnabled)
             .addOption(voiceRecognitionProvider)
             .addOption(voiceLocalModelId)
+            .descriptionEntry("voice_local_model_status", voiceModelStatusText(runtime, config))
+            .descriptionEntry("voice_local_model_hint",
+                "local".equals(config.voiceRecognitionProvider)
+                    && (config.voiceLocalModelId.isBlank() || !runtime.voiceCaptionService().isLocalSpeechModelInstalled(config.voiceLocalModelId))
+                    ? ConfigText.translatable("chatglot.config.voice.local_model.hint")
+                    : ConfigText.empty())
+            .buttonOption("voice_local_model_download", voiceModelDownloadButtonName(runtime, config),
+                ConfigText.empty(), voiceModelDownloadButtonName(runtime, config),
+                () -> downloadVoiceModel(runtime, config, currentScreen()))
+            .buttonOption("voice_local_model_delete", ConfigText.translatable("chatglot.config.voice.local_model.delete"),
+                ConfigText.empty(), ConfigText.translatable("chatglot.config.voice.local_model.delete"),
+                () -> deleteVoiceModel(runtime, config, currentScreen()))
             .addOption(voiceSpeechLanguage)
             .addOption(voiceApiBaseUrl)
             .addOption(voiceApiKey)
@@ -976,6 +1023,272 @@ function jsonResponse(data) {
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh Anthropic model list: {}", e.getMessage());
             ChatOutput.post(Component.translatable("chatglot.config.anthropic_model_refresh.failed", e.getMessage()));
+        }
+    }
+
+    private static ConfigText voiceModelOptionLabel(String modelId) {
+        if (modelId == null || modelId.isBlank()) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.none");
+        }
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.none");
+        }
+        return ConfigText.literal(Component.translatable(
+            "chatglot.config.voice.local_model.option",
+            model.displayName(),
+            formatVoiceModelSize(model.approximateDownloadBytes()),
+            Component.translatable("chatglot.config.voice.local_model.languages." + model.id()).getString(),
+            model.license()
+        ).getString());
+    }
+
+    private static ConfigText voiceModelStatusText(ChatglotRuntime runtime, ChatglotConfig config) {
+        String modelId = config.voiceLocalModelId;
+        var status = runtime.voiceCaptionService().localSpeechModelStatus(modelId);
+        Component message = switch (status.state()) {
+            case NOT_SELECTED -> Component.translatable("chatglot.config.voice.local_model.status.not_selected");
+            case NOT_INSTALLED -> Component.translatable("chatglot.config.voice.local_model.status.not_installed");
+            case DOWNLOADING -> Component.translatable(
+                "chatglot.config.voice.local_model.status.downloading", status.progressPercent()
+            );
+            case INSTALLED -> Component.translatable("chatglot.config.voice.local_model.status.installed");
+            case LOADING -> Component.translatable("chatglot.config.voice.local_model.status.loading");
+            case READY -> Component.translatable("chatglot.config.voice.local_model.status.ready");
+            case UNAVAILABLE -> Component.translatable(
+                "chatglot.config.voice.local_model.status.unavailable", status.reason()
+            );
+        };
+        return ConfigText.literal(message.getString());
+    }
+
+    private static ConfigText voiceModelDownloadButtonName(ChatglotRuntime runtime, ChatglotConfig config) {
+        String modelId = config.voiceLocalModelId;
+        VoiceModelDownloadAction active = activeVoiceModelDownload;
+        if (active != null && active.modelId.equals(modelId)) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.cancel");
+        }
+        var status = runtime.voiceCaptionService().localSpeechModelStatus(modelId);
+        if (status.state() == VoiceCaptionService.LocalModelState.DOWNLOADING) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.downloading");
+        }
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.download");
+        }
+        return ConfigText.literal(Component.translatable(
+            "chatglot.config.voice.local_model.download_size",
+            formatVoiceModelSize(model.approximateDownloadBytes())
+        ).getString());
+    }
+
+    private static String formatVoiceModelSize(long bytes) {
+        long mib = Math.max(1, Math.round(bytes / (1024.0 * 1024.0)));
+        return mib + " MiB";
+    }
+
+    private static void configureVoiceCaptions(ChatglotRuntime runtime, ChatglotConfig config) {
+        runtime.voiceCaptionService().configure(
+            config,
+            LanguageUtil.resolveConfiguredTargetLanguage(config.targetLanguage)
+        );
+    }
+
+    private static void refreshVoiceModelStatusScreen() {
+        voiceModelStatusWatchGeneration.incrementAndGet();
+        Screen current = currentScreen();
+        if (current != null) {
+            refreshScreen(current);
+        }
+    }
+
+    private static void watchVoiceModelStatusAfterScreenOpens(
+        ChatglotRuntime runtime,
+        ChatglotConfig config,
+        String modelId,
+        VoiceCaptionService.LocalSpeechStatus statusAtBuild
+    ) {
+        if (!isVoiceLocalModelActive(config, modelId)) {
+            voiceModelStatusWatchGeneration.incrementAndGet();
+            return;
+        }
+        Minecraft client = Minecraft.getInstance();
+        Screen previousScreen = currentScreen();
+        long watchGeneration = voiceModelStatusWatchGeneration.incrementAndGet();
+        // Registration runs just before ModDeck replaces the screen. Defer until the new screen is active,
+        // then monitor the engine without blocking Minecraft's client thread.
+        client.execute(() -> {
+            Screen openedScreen = currentScreen();
+            if (openedScreen == null || openedScreen == previousScreen
+                || watchGeneration != voiceModelStatusWatchGeneration.get()
+                || !isVoiceLocalModelActive(config, modelId)) {
+                return;
+            }
+            VoiceCaptionService.LocalSpeechStatus currentStatus = runtime.voiceCaptionService()
+                .localSpeechModelStatus(modelId);
+            if (!currentStatus.equals(statusAtBuild)) {
+                refreshScreen(openedScreen);
+                return;
+            }
+            if (currentStatus.state() == VoiceCaptionService.LocalModelState.LOADING) {
+                watchVoiceModelStatus(runtime, config, modelId, openedScreen.getClass(), watchGeneration);
+            }
+        });
+    }
+
+    private static boolean isVoiceLocalModelActive(ChatglotConfig config, String modelId) {
+        return config != null && config.enabled && config.voiceCaptionsEnabled
+            && "local".equals(config.voiceRecognitionProvider)
+            && Objects.equals(config.voiceLocalModelId, modelId);
+    }
+
+    private static void watchVoiceModelStatus(
+        ChatglotRuntime runtime,
+        ChatglotConfig config,
+        String modelId,
+        Class<?> screenType,
+        long watchGeneration
+    ) {
+        Minecraft client = Minecraft.getInstance();
+        Thread watcher = new Thread(() -> {
+            while (watchGeneration == voiceModelStatusWatchGeneration.get()) {
+                VoiceCaptionService.LocalSpeechStatus status = runtime.voiceCaptionService()
+                    .localSpeechModelStatus(modelId);
+                if (status.state() != VoiceCaptionService.LocalModelState.LOADING) {
+                    client.execute(() -> {
+                        Screen screen = currentScreen();
+                        if (watchGeneration == voiceModelStatusWatchGeneration.get()
+                            && isVoiceLocalModelActive(config, modelId)
+                            && screen != null && screen.getClass() == screenType) {
+                            refreshScreen(screen);
+                        }
+                    });
+                    return;
+                }
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }, "chatglot-voice-model-status");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
+    private static void downloadVoiceModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+        String modelId = config.voiceLocalModelId;
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.select_first"));
+            return;
+        }
+        VoiceModelDownloadAction active = activeVoiceModelDownload;
+        if (active != null) {
+            if (active.modelId.equals(modelId)) {
+                active.cancelled.set(true);
+                ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.cancelling"));
+            } else {
+                ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_busy"));
+            }
+            return;
+        }
+        var status = runtime.voiceCaptionService().localSpeechModelStatus(modelId);
+        if (status.state() == VoiceCaptionService.LocalModelState.DOWNLOADING) {
+            ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_busy"));
+            return;
+        }
+        if (runtime.voiceCaptionService().isLocalSpeechModelInstalled(modelId)) {
+            ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.already_installed"));
+            return;
+        }
+
+        Minecraft client = Minecraft.getInstance();
+        VoiceModelDownloadAction action = new VoiceModelDownloadAction(modelId);
+        activeVoiceModelDownload = action;
+        ChatOutput.post(Component.translatable(
+            "chatglot.config.voice.local_model.download_started",
+            model.displayName(),
+            formatVoiceModelSize(model.approximateDownloadBytes())
+        ));
+        refreshScreen(parent);
+        Thread worker = new Thread(() -> {
+            try {
+                runtime.voiceCaptionService().installLocalSpeechModel(modelId, progress -> {
+                    int percent = runtime.voiceCaptionService().localSpeechModelStatus(modelId).progressPercent();
+                    int step = percent / 5 * 5;
+                    if (step >= action.lastRefreshedPercent.get() + 5 && action.lastRefreshedPercent.getAndSet(step) < step) {
+                        client.execute(() -> {
+                            if (activeVoiceModelDownload == action) {
+                                refreshScreen(parent);
+                            }
+                        });
+                    }
+                }, action.cancelled::get);
+                client.execute(() -> {
+                    if (activeVoiceModelDownload == action) {
+                        activeVoiceModelDownload = null;
+                    }
+                    ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_complete", model.displayName()));
+                    refreshScreen(parent);
+                });
+            } catch (CancellationException cancelled) {
+                client.execute(() -> {
+                    if (activeVoiceModelDownload == action) {
+                        activeVoiceModelDownload = null;
+                    }
+                    ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_cancelled"));
+                    refreshScreen(parent);
+                });
+            } catch (Exception error) {
+                LOGGER.warn("Failed to install local voice model {}: {}", modelId, error.getMessage());
+                client.execute(() -> {
+                    if (activeVoiceModelDownload == action) {
+                        activeVoiceModelDownload = null;
+                    }
+                    ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_failed", error.getMessage()));
+                    refreshScreen(parent);
+                });
+            }
+        }, "chatglot-voice-model-download");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static void deleteVoiceModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+        String modelId = config.voiceLocalModelId;
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.select_first"));
+            return;
+        }
+        Minecraft client = Minecraft.getInstance();
+        Thread worker = new Thread(() -> {
+            try {
+                runtime.voiceCaptionService().deleteLocalSpeechModel(modelId);
+                client.execute(() -> {
+                    ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.delete_complete", model.displayName()));
+                    refreshScreen(parent);
+                });
+            } catch (Exception error) {
+                LOGGER.warn("Failed to delete local voice model {}: {}", modelId, error.getMessage());
+                client.execute(() -> ChatOutput.post(
+                    Component.translatable("chatglot.config.voice.local_model.delete_failed", error.getMessage())
+                ));
+            }
+        }, "chatglot-voice-model-delete");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static final class VoiceModelDownloadAction {
+        private final String modelId;
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicInteger lastRefreshedPercent = new AtomicInteger(-5);
+
+        private VoiceModelDownloadAction(String modelId) {
+            this.modelId = modelId;
         }
     }
 

@@ -93,7 +93,7 @@ public final class LocalSpeechModelCatalog {
             "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
             89_855_401L,
             "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
-            816_830L
+            816_730L
         ),
         whisper(
             "whisper-base", "Whisper Base (multilingual)", "Multilingual; automatic language detection",

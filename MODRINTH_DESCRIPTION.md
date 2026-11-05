@@ -26,6 +26,16 @@ Client-side only. No server installation is required.
 
 ---
 
+## Voice captions (Simple Voice Chat)
+
+Voice captions are optional and off by default. Chatglot transcribes other players' Simple Voice Chat speech on your client, translates it with your selected translation provider, and shows it above the speaker or in the HUD for group audio or speakers out of view. Simple Voice Chat `2.6.19` or later is required on the client and a Simple Voice Chat server; no one needs Chatglot on the server or other clients.
+
+- **Local recognition** is the default provider and runs on your PC with the bundled sherpa-onnx runtime (Windows x64, macOS x64/arm64, Linux x64/arm64). Whisper Base is the recommended starting model; models download only when explicitly requested.
+- **OpenAI-compatible transcription API** supports OpenAI, Groq, and self-hosted endpoints; configure its base URL, model, and key. **Gemini** uses your configured Gemini API key.
+- Local recognition keeps audio on your PC. API recognition sends other players' audio to that service. When caption translation is enabled, transcripts go to the selected translation provider (the default Google web translator is external); transcripts and translations are saved in the translation cache when caching is enabled. Muted and out-of-range audio is not processed.
+
+---
+
 ## Translation Providers
 
 Chatglot supports multiple translation backends. Switch between them in the settings screen.

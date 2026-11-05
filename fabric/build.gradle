@@ -145,8 +145,10 @@ try {
     }
 
     tasks.named('runClientGameTest') {
-        dependsOn downloadVoiceGameTestSvc, generateVoiceGameTestAudio
+        dependsOn downloadVoiceGameTestSvc, generateVoiceGameTestAudio, rootProject.ext.download_sherpa_onnx_task
         classpath += files(voiceGameTestSvcJar)
+        // The packaged mod flattens sherpa-onnx into its jar; the dev game-test launch uses source outputs instead.
+        classpath += files(rootProject.ext.sherpa_onnx_artifact_files)
         systemProperty('chatglot.voice.gametest.audio', voiceGameTestAudio.absolutePath)
     }
 }

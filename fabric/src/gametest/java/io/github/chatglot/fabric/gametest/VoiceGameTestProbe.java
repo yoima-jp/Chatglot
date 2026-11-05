@@ -13,7 +13,15 @@ public final class VoiceGameTestProbe {
     }
 
     private static final AtomicInteger ENTITY_AUDIO_FRAMES = new AtomicInteger();
+    private static final AtomicInteger ENTITY_AUDIO_SENT_FRAMES = new AtomicInteger();
+    private static final AtomicInteger ACCEPTED_FRAMES = new AtomicInteger();
+    private static final AtomicInteger MUTED_FRAMES = new AtomicInteger();
+    private static final AtomicInteger OUT_OF_RANGE_FRAMES = new AtomicInteger();
+    private static final AtomicInteger UNAVAILABLE_ENTITY_FRAMES = new AtomicInteger();
+    private static final AtomicInteger GATE_REJECTED_FRAMES = new AtomicInteger();
     private static final AtomicReference<UUID> RECEIVED_ENTITY_ID = new AtomicReference<>();
+    private static volatile int expectedPlaybackFrames;
+    private static volatile boolean clientSourceEntityLoaded;
     private static volatile boolean pluginInitialized;
     private static volatile boolean serverApiInitialized;
     private static volatile boolean serverStarted;
@@ -49,6 +57,28 @@ public final class VoiceGameTestProbe {
         ENTITY_AUDIO_FRAMES.incrementAndGet();
     }
 
+    static void entityAudioSent() {
+        ENTITY_AUDIO_SENT_FRAMES.incrementAndGet();
+    }
+
+    static void classifyEntityAudio(FrameDisposition disposition) {
+        switch (disposition) {
+            case ACCEPTED -> ACCEPTED_FRAMES.incrementAndGet();
+            case MUTED -> MUTED_FRAMES.incrementAndGet();
+            case OUT_OF_RANGE -> OUT_OF_RANGE_FRAMES.incrementAndGet();
+            case ENTITY_UNAVAILABLE -> UNAVAILABLE_ENTITY_FRAMES.incrementAndGet();
+            case GATE_REJECTED -> GATE_REJECTED_FRAMES.incrementAndGet();
+        }
+    }
+
+    static void expectedPlaybackFrames(int value) {
+        expectedPlaybackFrames = value;
+    }
+
+    static void clientSourceEntityLoaded(boolean value) {
+        clientSourceEntityLoaded = value;
+    }
+
     static void playbackStatus(String value) {
         playbackStatus = value;
     }
@@ -59,7 +89,15 @@ public final class VoiceGameTestProbe {
 
     static void resetPlaybackObservations() {
         ENTITY_AUDIO_FRAMES.set(0);
+        ENTITY_AUDIO_SENT_FRAMES.set(0);
+        ACCEPTED_FRAMES.set(0);
+        MUTED_FRAMES.set(0);
+        OUT_OF_RANGE_FRAMES.set(0);
+        UNAVAILABLE_ENTITY_FRAMES.set(0);
+        GATE_REJECTED_FRAMES.set(0);
         RECEIVED_ENTITY_ID.set(null);
+        expectedPlaybackFrames = 0;
+        clientSourceEntityLoaded = false;
         playbackStatus = "not_requested";
     }
 
@@ -91,6 +129,38 @@ public final class VoiceGameTestProbe {
         return ENTITY_AUDIO_FRAMES.get();
     }
 
+    public static int entityAudioSentFrameCount() {
+        return ENTITY_AUDIO_SENT_FRAMES.get();
+    }
+
+    public static int expectedPlaybackFrameCount() {
+        return expectedPlaybackFrames;
+    }
+
+    public static boolean clientSourceEntityLoaded() {
+        return clientSourceEntityLoaded;
+    }
+
+    public static int acceptedFrameCount() {
+        return ACCEPTED_FRAMES.get();
+    }
+
+    public static int mutedFrameCount() {
+        return MUTED_FRAMES.get();
+    }
+
+    public static int outOfRangeFrameCount() {
+        return OUT_OF_RANGE_FRAMES.get();
+    }
+
+    public static int unavailableEntityFrameCount() {
+        return UNAVAILABLE_ENTITY_FRAMES.get();
+    }
+
+    public static int gateRejectedFrameCount() {
+        return GATE_REJECTED_FRAMES.get();
+    }
+
     public static UUID receivedEntityId() {
         return RECEIVED_ENTITY_ID.get();
     }
@@ -106,5 +176,13 @@ public final class VoiceGameTestProbe {
         }
         requester.request(audioFile);
         return true;
+    }
+
+    enum FrameDisposition {
+        ACCEPTED,
+        MUTED,
+        OUT_OF_RANGE,
+        ENTITY_UNAVAILABLE,
+        GATE_REJECTED
     }
 }

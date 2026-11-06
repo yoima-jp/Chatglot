@@ -87,8 +87,10 @@ sourceSets {
         compileClasspath += sourceSets.main.output
         compileClasspath += project(':common').sourceSets.main.output
         compileClasspath += sourceSets.main.compileClasspath
+        compileClasspath += files(rootProject.ext.sherpa_onnx_artifact_files)
         runtimeClasspath += sourceSets.main.runtimeClasspath
         runtimeClasspath += project(':common').sourceSets.main.output
+        runtimeClasspath += files(rootProject.ext.sherpa_onnx_artifact_files)
     }
 }
 
@@ -121,6 +123,7 @@ loom {
             systemProperties.put('chatglot.voice.multiplayer.ready-file', "${voiceMultiplayerArtifactDir}/control/listener-ready.txt")
             systemProperties.put('chatglot.voice.multiplayer.screenshot-file', "${voiceMultiplayerArtifactDir}/control/screenshot.tsv")
             systemProperties.put('chatglot.voice.multiplayer.command-file', "${voiceMultiplayerArtifactDir}/control/command.txt")
+            systemProperties.put('chatglot.voice.multiplayer.capture-dir', "${voiceMultiplayerArtifactDir}/recheck/rx-audio")
             jvmArguments.add('-Dchatglot.voice.multiplayer.fake-microphone=true')
             jvmArguments.add('-Xmx1024m')
         }
@@ -135,6 +138,7 @@ loom {
             systemProperties.put('chatglot.voice.multiplayer.ready-file', "${voiceMultiplayerArtifactDir}/control/listener-ready.txt")
             systemProperties.put('chatglot.voice.multiplayer.screenshot-file', "${voiceMultiplayerArtifactDir}/control/screenshot.tsv")
             systemProperties.put('chatglot.voice.multiplayer.command-file', "${voiceMultiplayerArtifactDir}/control/command.txt")
+            systemProperties.put('chatglot.voice.multiplayer.capture-dir', "${voiceMultiplayerArtifactDir}/recheck/rx-audio")
             jvmArguments.add('-Dchatglot.voice.multiplayer.fake-microphone=true')
             systemProperties.put('chatglot.voice.gametest.model-dir', voiceMultiplayerModelDir)
             jvmArguments.add('-Xmx1536m')
@@ -218,6 +222,22 @@ tasks.register('prepareVoiceMultiplayerRuns') {
             java.nio.file.Files.writeString(voicechatConfig.toPath(), settings,
                 java.nio.charset.StandardCharsets.UTF_8)
         }
+        File listenerOptionsFile = new File(artifactRoot, 'run/listener/options.txt')
+        String listenerOptions = listenerOptionsFile.isFile()
+            ? java.nio.file.Files.readString(listenerOptionsFile.toPath(), java.nio.charset.StandardCharsets.UTF_8)
+            : ''
+        // Bypass Minecraft's 30 FPS AFK throttle and VSync while retaining a high, finite test-client cap.
+        ['inactivityFpsLimit:"minimized"', 'enableVsync:false', 'maxFps:260'].each { setting ->
+            String key = setting.substring(0, setting.indexOf(':'))
+            if (listenerOptions =~ /(?m)^${key}:.*$/) {
+                listenerOptions = listenerOptions.replaceAll('(?m)^' + java.util.regex.Pattern.quote(key) + ':.*$', setting)
+            } else {
+                listenerOptions += setting + '\n'
+            }
+        }
+        java.nio.file.Files.createDirectories(listenerOptionsFile.parentFile.toPath())
+        java.nio.file.Files.writeString(listenerOptionsFile.toPath(), listenerOptions,
+            java.nio.charset.StandardCharsets.UTF_8)
         File eulaFile = new File(serverDirectory, 'eula.txt')
         if (!eulaFile.isFile()) {
             java.nio.file.Files.writeString(eulaFile.toPath(), 'eula=true\n', java.nio.charset.StandardCharsets.UTF_8)
@@ -260,6 +280,7 @@ tasks.register('prepareVoiceMultiplayerRuns') {
                 java.nio.charset.StandardCharsets.UTF_8)
         }
         logger.lifecycle("Voice multiplayer run files are ready under ${artifactRoot}")
+        logger.lifecycle('Listener frame pacing: inactivityFpsLimit=minimized, enableVsync=false, maxFps=260')
     }
 }
 
@@ -273,7 +294,32 @@ tasks.register('resetVoiceMultiplayerControl') {
             java.nio.file.Files.writeString(new File(controlDirectory, name).toPath(), '',
                 java.nio.charset.StandardCharsets.UTF_8)
         }
+        File translationCache = new File(voiceMultiplayerArtifactDir, 'run/listener/config/chatglot/translation-cache.json')
+        if (translationCache.parentFile.isDirectory()) {
+            // Clear only the dedicated test client's cache so translation latency includes a provider request.
+            java.nio.file.Files.writeString(translationCache.toPath(), '{"entries":[]}\n',
+                java.nio.charset.StandardCharsets.UTF_8)
+        }
         logger.lifecycle("Voice multiplayer control files cleared under ${controlDirectory}")
+    }
+}
+
+tasks.register('runVoiceMultiplayerAsrCheck', JavaExec) {
+    group = 'verification'
+    description = 'Compare the SAPI and FLEURS clips with Whisper settings and the production audio pipeline.'
+    dependsOn tasks.named('compileVoiceMultiplayerJava'), rootProject.ext.download_sherpa_onnx_task
+    classpath = sourceSets.voiceMultiplayer.runtimeClasspath
+    mainClass = 'io.github.chatglot.fabric.voicemultiplayer.VoiceMultiplayerAsrCheck'
+    doFirst {
+        String baseDirectory = providers.gradleProperty('voice_multiplayer_asr_base_dir').getOrElse('')
+        String smallDirectory = providers.gradleProperty('voice_multiplayer_asr_small_dir').getOrElse('')
+        if (baseDirectory.isBlank() || smallDirectory.isBlank()) {
+            throw new GradleException('Set voice_multiplayer_asr_base_dir and voice_multiplayer_asr_small_dir')
+        }
+        args baseDirectory,
+            smallDirectory,
+            new File(voiceMultiplayerArtifactDir, 'audio').absolutePath,
+            new File(voiceMultiplayerArtifactDir, 'recheck/asr').absolutePath
     }
 }
 

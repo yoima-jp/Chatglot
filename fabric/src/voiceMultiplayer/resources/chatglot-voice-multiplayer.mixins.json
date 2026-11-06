@@ -5,6 +5,8 @@
   "client": [
     "SyntheticMicrophoneMixin",
     "LocalSpeechEngineTimingMixin",
+    "TranslationCacheTimingMixin",
+    "GameRendererTimingMixin",
     "VoiceCaptionStoreTimingMixin",
     "VoiceCaptionRendererTimingMixin",
     "VoiceCaptionControllerTimingMixin"

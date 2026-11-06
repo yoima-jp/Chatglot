@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "chatglot-voice-multiplayer",
+  "version": "1.0.0",
+  "name": "Chatglot Voice Multiplayer Harness",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "io.github.chatglot.fabric.voicemultiplayer.VoiceMultiplayerHarnessClient"
+    ],
+    "voicechat": [
+      "io.github.chatglot.fabric.voicemultiplayer.VoiceMultiplayerVoicechatPlugin"
+    ]
+  },
+  "mixins": [
+    "chatglot-voice-multiplayer.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "26.3.x",
+    "fabric-api": ">=0.161.0",
+    "chatglot": "*",
+    "voicechat": "*"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "package": "io.github.chatglot.fabric.voicemultiplayer.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "SyntheticMicrophoneMixin",
+    "LocalSpeechEngineTimingMixin",
+    "VoiceCaptionStoreTimingMixin",
+    "VoiceCaptionRendererTimingMixin",
+    "VoiceCaptionControllerTimingMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

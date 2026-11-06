@@ -74,6 +74,74 @@ def voiceGameTestSvcJar = layout.buildDirectory.file(
 ).get().asFile
 def voiceGameTestAudio = layout.buildDirectory.file('voice-gametest/test-speech.wav').get().asFile
 def voiceGameTestSvcUrl = "https://cdn.modrinth.com/data/9eGKb6K1/versions/${voiceGameTestSvcVersionId}/voicechat-fabric-${rootProject.voice_gametest_svc_display_version.replace('+', '%2B')}.jar"
+def voiceMultiplayerArtifactDir = providers.gradleProperty('voice_multiplayer_artifact_dir')
+    .getOrElse('C:/lw/_artifacts/chatglot-voice/multiplayer')
+def voiceMultiplayerModelDir = providers.gradleProperty('voice_gametest_model_dir')
+    .map { it.trim() }
+    .filter { !it.isEmpty() }
+    .orElse(providers.systemProperty('chatglot.voice.gametest.model-dir'))
+    .getOrElse('')
+
+sourceSets {
+    voiceMultiplayer {
+        compileClasspath += sourceSets.main.output
+        compileClasspath += project(':common').sourceSets.main.output
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+        runtimeClasspath += project(':common').sourceSets.main.output
+    }
+}
+
+configurations.named('voiceMultiplayerCompileOnly') {
+    extendsFrom configurations.gametestCompileOnly
+}
+
+loom {
+    mods {
+        'chatglot-voice-multiplayer' {
+            sourceSet sourceSets.voiceMultiplayer
+        }
+    }
+    runs {
+        voiceMultiplayerServer {
+            inherit server
+            displayName = 'Chatglot Voice Multiplayer Server'
+            runDirectory = file("${voiceMultiplayerArtifactDir}/run/server")
+            programArguments.add('nogui')
+            jvmArguments.add('-Xmx1024m')
+        }
+        voiceMultiplayerSpeaker {
+            inherit client
+            displayName = 'Chatglot Voice Multiplayer Speaker'
+            sourceSet = sourceSets.voiceMultiplayer.name
+            runDirectory = file("${voiceMultiplayerArtifactDir}/run/speaker")
+            programArguments.addAll(['--username', 'Speaker', '--quickPlayMultiplayer', 'localhost:25565'])
+            systemProperties.put('chatglot.voice.multiplayer.role', 'speaker')
+            systemProperties.put('chatglot.voice.multiplayer.case-file', "${voiceMultiplayerArtifactDir}/control/cases.tsv")
+            systemProperties.put('chatglot.voice.multiplayer.ready-file', "${voiceMultiplayerArtifactDir}/control/listener-ready.txt")
+            systemProperties.put('chatglot.voice.multiplayer.screenshot-file', "${voiceMultiplayerArtifactDir}/control/screenshot.tsv")
+            systemProperties.put('chatglot.voice.multiplayer.command-file', "${voiceMultiplayerArtifactDir}/control/command.txt")
+            jvmArguments.add('-Dchatglot.voice.multiplayer.fake-microphone=true')
+            jvmArguments.add('-Xmx1024m')
+        }
+        voiceMultiplayerListener {
+            inherit client
+            displayName = 'Chatglot Voice Multiplayer Listener'
+            sourceSet = sourceSets.voiceMultiplayer.name
+            runDirectory = file("${voiceMultiplayerArtifactDir}/run/listener")
+            programArguments.addAll(['--username', 'Listener', '--quickPlayMultiplayer', 'localhost:25565'])
+            systemProperties.put('chatglot.voice.multiplayer.role', 'listener')
+            systemProperties.put('chatglot.voice.multiplayer.case-file', "${voiceMultiplayerArtifactDir}/control/cases.tsv")
+            systemProperties.put('chatglot.voice.multiplayer.ready-file', "${voiceMultiplayerArtifactDir}/control/listener-ready.txt")
+            systemProperties.put('chatglot.voice.multiplayer.screenshot-file', "${voiceMultiplayerArtifactDir}/control/screenshot.tsv")
+            systemProperties.put('chatglot.voice.multiplayer.command-file', "${voiceMultiplayerArtifactDir}/control/command.txt")
+            jvmArguments.add('-Dchatglot.voice.multiplayer.fake-microphone=true')
+            systemProperties.put('chatglot.voice.gametest.model-dir', voiceMultiplayerModelDir)
+            jvmArguments.add('-Xmx1536m')
+        }
+    }
+}
+
 def downloadVoiceGameTestSvc = tasks.register('downloadVoiceGameTestSvc') {
     inputs.property('modrinthVersionId', voiceGameTestSvcVersionId)
     inputs.property('sha512', rootProject.voice_gametest_svc_sha512)
@@ -118,6 +186,109 @@ dependencies {
 
 tasks.named('compileGametestJava') {
     dependsOn downloadVoiceGameTestSvc
+}
+
+tasks.named('compileVoiceMultiplayerJava') {
+    dependsOn downloadVoiceGameTestSvc
+}
+
+tasks.register('prepareVoiceMultiplayerRuns') {
+    group = 'verification'
+    description = 'Create the offline dedicated-server directory and shared control files outside the repository.'
+    doLast {
+        File artifactRoot = file(voiceMultiplayerArtifactDir)
+        File controlDirectory = new File(artifactRoot, 'control')
+        File serverDirectory = new File(artifactRoot, 'run/server')
+        controlDirectory.mkdirs()
+        serverDirectory.mkdirs()
+        ['speaker', 'listener'].each { role ->
+            File voicechatConfig = new File(artifactRoot, "run/${role}/config/voicechat/voicechat-client.properties")
+            voicechatConfig.parentFile.mkdirs()
+            String settings = voicechatConfig.isFile()
+                ? java.nio.file.Files.readString(voicechatConfig.toPath(), java.nio.charset.StandardCharsets.UTF_8)
+                : ''
+            ['onboarding_finished=true', 'disabled=false', 'microphone_activation_type=VOICE', 'muted=false'].each { setting ->
+                String key = setting.substring(0, setting.indexOf('='))
+                if (settings =~ /(?m)^${key}=.*$/) {
+                    settings = settings.replaceAll('(?m)^' + key + '=.*$', setting)
+                } else {
+                    settings += setting + '\n'
+                }
+            }
+            java.nio.file.Files.writeString(voicechatConfig.toPath(), settings,
+                java.nio.charset.StandardCharsets.UTF_8)
+        }
+        File eulaFile = new File(serverDirectory, 'eula.txt')
+        if (!eulaFile.isFile()) {
+            java.nio.file.Files.writeString(eulaFile.toPath(), 'eula=true\n', java.nio.charset.StandardCharsets.UTF_8)
+        }
+        File propertiesFile = new File(serverDirectory, 'server.properties')
+        if (!propertiesFile.isFile()) {
+            String properties = String.join('\n', [
+                'allow-flight=true',
+                'enable-command-block=true',
+                'enable-status=true',
+                'gamemode=creative',
+                'level-name=world',
+                'level-type=minecraft:flat',
+                'max-players=4',
+                'motd=Chatglot voice multiplayer check',
+                'online-mode=false',
+                'op-permission-level=4',
+                'pause-when-empty-seconds=0',
+                'server-ip=127.0.0.1',
+                'server-port=25565',
+                'simulation-distance=10',
+                'spawn-protection=0',
+                'view-distance=12',
+                'white-list=false'
+            ]) + '\n'
+            java.nio.file.Files.writeString(propertiesFile.toPath(), properties, java.nio.charset.StandardCharsets.UTF_8)
+        }
+        String properties = java.nio.file.Files.readString(propertiesFile.toPath(), java.nio.charset.StandardCharsets.UTF_8)
+        if (!(properties =~ /(?m)^white-list=false\s*$/).find()) {
+            String withoutWhitelist = properties.replaceAll('(?m)^white-list=.*(?:\\r?\\n|$)', '')
+            properties = withoutWhitelist + 'white-list=false\n'
+            java.nio.file.Files.writeString(propertiesFile.toPath(), properties,
+                java.nio.charset.StandardCharsets.UTF_8)
+        }
+        if (!(properties =~ /(?m)^pause-when-empty-seconds=0\s*$/).find()) {
+            String withoutEmptyPause = properties.replaceAll('(?m)^pause-when-empty-seconds=.*(?:\\r?\\n|$)', '')
+            // Separate Gradle launches can briefly leave the dedicated test server without clients.
+            properties = withoutEmptyPause + 'pause-when-empty-seconds=0\n'
+            java.nio.file.Files.writeString(propertiesFile.toPath(), properties,
+                java.nio.charset.StandardCharsets.UTF_8)
+        }
+        logger.lifecycle("Voice multiplayer run files are ready under ${artifactRoot}")
+    }
+}
+
+tasks.register('resetVoiceMultiplayerControl') {
+    group = 'verification'
+    description = 'Clear persistent voice-multiplayer control requests before starting a new run.'
+    dependsOn tasks.named('prepareVoiceMultiplayerRuns')
+    doLast {
+        File controlDirectory = new File(voiceMultiplayerArtifactDir, 'control')
+        ['cases.tsv', 'listener-ready.txt', 'screenshot.tsv', 'command.txt'].each { name ->
+            java.nio.file.Files.writeString(new File(controlDirectory, name).toPath(), '',
+                java.nio.charset.StandardCharsets.UTF_8)
+        }
+        logger.lifecycle("Voice multiplayer control files cleared under ${controlDirectory}")
+    }
+}
+
+['runVoiceMultiplayerServer', 'runVoiceMultiplayerSpeaker', 'runVoiceMultiplayerListener'].each { taskName ->
+    tasks.named(taskName) {
+        dependsOn downloadVoiceGameTestSvc, tasks.named('prepareVoiceMultiplayerRuns')
+        classpath += files(voiceGameTestSvcJar)
+    }
+}
+
+['runVoiceMultiplayerSpeaker', 'runVoiceMultiplayerListener'].each { taskName ->
+    tasks.named(taskName) {
+        dependsOn rootProject.ext.download_sherpa_onnx_task
+        classpath += files(rootProject.ext.sherpa_onnx_artifact_files)
+    }
 }
 
 if (voiceGameTestSvcEnabled) {

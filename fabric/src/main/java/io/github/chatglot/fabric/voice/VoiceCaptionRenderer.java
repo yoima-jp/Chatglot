@@ -432,8 +432,10 @@ public final class VoiceCaptionRenderer {
                     }
                 }
                 if (wordStart == 0) {
-                    // Keep a complete final word when there is no room for the marker without exceeding the line width.
-                    return truncated;
+                    // A single word fills the row, so cut inside it; omitted text must still end with the marker.
+                    truncated = truncated.substring(0, lastStart);
+                    isLongWordFragment = true;
+                    continue;
                 }
                 truncated = truncated.substring(0, wordStart).stripTrailing();
                 isLongWordFragment = false;

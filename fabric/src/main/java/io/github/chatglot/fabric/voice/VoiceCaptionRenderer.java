@@ -19,6 +19,7 @@ import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.entity.Avatar;
 import net.minecraft.world.entity.EntityAttachment;
@@ -227,12 +228,13 @@ public final class VoiceCaptionRenderer {
         if (text == null || text.isBlank() || rowLimit <= 0) {
             return 0;
         }
-        List<String> wrapped = wrapText(font, text);
+        List<WrappedLine> wrapped = wrapText(font, text);
         int rowCount = Math.min(wrapped.size(), rowLimit);
         for (int index = 0; index < rowCount; index++) {
-            String line = wrapped.get(index);
+            WrappedLine wrappedLine = wrapped.get(index);
+            String line = wrappedLine.text();
             if (index == rowLimit - 1 && wrapped.size() > rowLimit) {
-                line = appendEllipsis(font, line);
+                line = appendEllipsis(font, line, wrappedLine.isLongWordFragment());
             }
             FormattedCharSequence formatted = Component.literal(line).getVisualOrderText();
             lines.add(new CaptionLine(formatted, dimmed, alpha));
@@ -240,30 +242,145 @@ public final class VoiceCaptionRenderer {
         return rowCount;
     }
 
-    private static List<String> wrapText(Font font, String text) {
-        List<String> lines = new ArrayList<>();
+    private static List<WrappedLine> wrapText(Font font, String text) {
+        List<WrappedLine> lines = new ArrayList<>();
         StringBuilder line = new StringBuilder();
+        boolean isLongWordFragment = false;
+        boolean pendingSpace = false;
+        // StringSplitter only treats spaces as word boundaries, so adjacent Latin/CJK text needs script-aware units.
         for (int offset = 0; offset < text.length();) {
             int codePoint = text.codePointAt(offset);
             offset += Character.charCount(codePoint);
             if (Character.isWhitespace(codePoint)) {
-                if (!line.isEmpty() && line.charAt(line.length() - 1) != ' ') {
-                    line.append(' ');
-                }
+                pendingSpace = true;
                 continue;
             }
 
             String character = new String(Character.toChars(codePoint));
-            boolean punctuation = isPunctuation(codePoint);
-            if (line.isEmpty() || font.width(line.toString() + character) <= MAX_LINE_WIDTH || punctuation) {
-                line.append(character);
-            } else {
-                addLine(lines, line);
-                line.append(character);
+            if (isPunctuation(codePoint)) {
+                appendPunctuation(lines, line, character, pendingSpace);
+                pendingSpace = false;
+                continue;
+            }
+
+            if (isCjkCodePoint(codePoint) || !isWordCodePoint(codePoint)) {
+                isLongWordFragment = appendUnit(
+                    font, lines, line, isLongWordFragment, character, pendingSpace
+                );
+                pendingSpace = false;
+                continue;
+            }
+
+            int wordEnd = wordEnd(text, offset);
+            String word = text.substring(offset - Character.charCount(codePoint), wordEnd);
+            isLongWordFragment = appendUnit(font, lines, line, isLongWordFragment, word, pendingSpace);
+            offset = wordEnd;
+            pendingSpace = false;
+        }
+        addLine(lines, line, isLongWordFragment);
+        return lines;
+    }
+
+    private static int wordEnd(String text, int offset) {
+        int end = offset;
+        while (end < text.length()) {
+            int codePoint = text.codePointAt(end);
+            if (isWordCodePoint(codePoint) && !isCjkCodePoint(codePoint)) {
+                end += Character.charCount(codePoint);
+                continue;
+            }
+            if (isWordJoiner(codePoint)) {
+                int next = end + Character.charCount(codePoint);
+                if (next < text.length()) {
+                    int nextCodePoint = text.codePointAt(next);
+                    if (isWordCodePoint(nextCodePoint) && !isCjkCodePoint(nextCodePoint)) {
+                        end = next;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        return end;
+    }
+
+    private static boolean appendUnit(
+        Font font,
+        List<WrappedLine> lines,
+        StringBuilder line,
+        boolean isLongWordFragment,
+        String unit,
+        boolean pendingSpace
+    ) {
+        String separator = !line.isEmpty() && pendingSpace ? " " : "";
+        if (font.width(line.toString() + separator + unit) <= MAX_LINE_WIDTH) {
+            line.append(separator).append(unit);
+            return false;
+        }
+
+        if (!line.isEmpty()) {
+            addLine(lines, line, isLongWordFragment);
+        }
+        if (font.width(unit) <= MAX_LINE_WIDTH) {
+            line.append(unit);
+            return false;
+        }
+
+        // Minecraft's splitter only sees spaces as word boundaries, so keep mixed-script words intact here.
+        List<String> pieces = new ArrayList<>();
+        for (FormattedText piece : font.splitIgnoringLanguage(Component.literal(unit), MAX_LINE_WIDTH)) {
+            String value = piece.getString();
+            if (!value.isBlank()) {
+                pieces.add(value);
             }
         }
-        addLine(lines, line);
-        return lines;
+        for (int index = 0; index < pieces.size(); index++) {
+            String piece = pieces.get(index);
+            if (index == pieces.size() - 1) {
+                line.append(piece);
+                return true;
+            } else {
+                lines.add(new WrappedLine(piece, true));
+            }
+        }
+        return false;
+    }
+
+    private static void appendPunctuation(
+        List<WrappedLine> lines,
+        StringBuilder line,
+        String punctuation,
+        boolean pendingSpace
+    ) {
+        if (!line.isEmpty()) {
+            if (pendingSpace) {
+                line.append(' ');
+            }
+            line.append(punctuation);
+        } else if (!lines.isEmpty()) {
+            int last = lines.size() - 1;
+            WrappedLine previous = lines.get(last);
+            lines.set(last, new WrappedLine(previous.text() + punctuation, previous.isLongWordFragment()));
+        }
+    }
+
+    private static boolean isWordCodePoint(int codePoint) {
+        return Character.isLetterOrDigit(codePoint) || switch (Character.getType(codePoint)) {
+            case Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isWordJoiner(int codePoint) {
+        return codePoint == '\'' || codePoint == '\u2019' || codePoint == '-'
+            || codePoint == '\u2010' || codePoint == '\u2011';
+    }
+
+    private static boolean isCjkCodePoint(int codePoint) {
+        return switch (Character.UnicodeScript.of(codePoint)) {
+            case HAN, HIRAGANA, KATAKANA, HANGUL, BOPOMOFO -> true;
+            default -> false;
+        };
     }
 
     private static boolean isPunctuation(int codePoint) {
@@ -276,25 +393,56 @@ public final class VoiceCaptionRenderer {
         };
     }
 
-    private static void addLine(List<String> lines, StringBuilder line) {
+    private static void addLine(List<WrappedLine> lines, StringBuilder line, boolean isLongWordFragment) {
         String value = line.toString().stripTrailing();
         if (!value.isBlank()) {
             if (value.codePoints().allMatch(VoiceCaptionRenderer::isPunctuation)) {
                 if (!lines.isEmpty()) {
-                    lines.set(lines.size() - 1, lines.getLast() + value);
+                    WrappedLine previous = lines.getLast();
+                    lines.set(lines.size() - 1,
+                        new WrappedLine(previous.text() + value, previous.isLongWordFragment()));
                 }
             } else {
-                lines.add(value);
+                lines.add(new WrappedLine(value, isLongWordFragment));
             }
         }
         line.setLength(0);
     }
 
-    private static String appendEllipsis(Font font, String line) {
+    private static String appendEllipsis(Font font, String line, boolean isLongWordFragment) {
         String truncated = line.stripTrailing();
+        String original = truncated;
+        if (truncated.isEmpty() || truncated.codePoints().allMatch(VoiceCaptionRenderer::isPunctuation)) {
+            return truncated;
+        }
         while (!truncated.isEmpty() && font.width(truncated + "…") > MAX_LINE_WIDTH) {
             int lastCodePoint = truncated.codePointBefore(truncated.length());
-            truncated = truncated.substring(0, truncated.length() - Character.charCount(lastCodePoint));
+            int lastStart = truncated.length() - Character.charCount(lastCodePoint);
+            if (isLongWordFragment || isCjkCodePoint(lastCodePoint) || isPunctuation(lastCodePoint)
+                || !isWordCodePoint(lastCodePoint)) {
+                truncated = truncated.substring(0, lastStart);
+            } else {
+                int wordStart = lastStart;
+                while (wordStart > 0) {
+                    int previous = truncated.codePointBefore(wordStart);
+                    if ((isWordCodePoint(previous) && !isCjkCodePoint(previous)) || isWordJoiner(previous)) {
+                        wordStart -= Character.charCount(previous);
+                    } else {
+                        break;
+                    }
+                }
+                if (wordStart == 0) {
+                    // A single word fills the row, so cut inside it; omitted text must still end with the marker.
+                    truncated = truncated.substring(0, lastStart);
+                    isLongWordFragment = true;
+                    continue;
+                }
+                truncated = truncated.substring(0, wordStart).stripTrailing();
+                isLongWordFragment = false;
+            }
+        }
+        if (truncated.isEmpty()) {
+            return font.width(original) <= MAX_LINE_WIDTH ? original : "";
         }
         return truncated + "…";
     }
@@ -312,5 +460,8 @@ public final class VoiceCaptionRenderer {
     }
 
     private record CaptionLine(FormattedCharSequence text, boolean dimmed, int alpha) {
+    }
+
+    private record WrappedLine(String text, boolean isLongWordFragment) {
     }
 }

@@ -118,9 +118,13 @@ Speaker の PCM は SVC クライアントの `MergeClientSoundEvent` に注入�
 
 ### 長文と日本語の画面照合
 
-日本語の頭上画像 recheck/screenshots/08-japanese-above-head.png を開き、参照文「明日の午後、駅前の小さなカフェで会いましょう。」と一文字ずつ照合した。表示は「明日の午後、駅前の小さなカフェで会いましょう」で、本文は一致するが末尾の「。」1 文字がない。音声認識ログでは句読点を除いた正規化一致として扱われているため、この差は画像確認の結果として明記する。
+2026-11-07 に、Listener を話者の正面に配置して `above_head` 表示を確認した。画像、拡大画像、確認ログは `C:\lw\_artifacts\chatglot-voice\multiplayer\wrap\` に保存した。
 
-約 14.7 秒の発話は recheck/screenshots/09-long-speech.png と拡大画像を開いて照合した。訳文は「最初の旅客列車は静かな駅を 6 時に出発します。古い石橋を渡り、緑の谷を抜け、店が開く前に海岸に到着します。チケットを準備して、青い看板の下でお待ちください。」の全 4 行が最後まで表示されている。原文は訳文の後の 3 行に入り、残りの末尾に … が付く。句読点だけの行、句読点で始まる行はない。連続発話の画像でも新しい字幕の全文を確認した。
+約 14.7 秒の英語長文は `wrap5-long.png` と `wrap5-long-zoom.png` を開き、全行を参照文と照合した。訳文は「最初の旅客列車は静かな駅を 6 時に出発します。古い石橋を渡り、緑の谷を抜け、店が開く前に海岸に到着します。チケットを準備して、青い看板の下でお待ちください。」まで 4 行で全文が表示され、続く原文は「The first passenger train leaves the」／「quiet station at 6. It crosses the old」／「stone bridge, passes through the…」の 3 行だった。各行とも単語の途中で切れておらず、最後の `…` は単語 `the` の後に付く。句読点だけの行、句読点で始まる行もない。素材の参照文は `six` だが認識結果は `6` で、ほかの箇所は一致した。
+
+日本語は `wrap5-ja.png` と `wrap5-ja-zoom.png` で確認した。「明日の午後、駅前の小さなカフェで会いましょう」と表示され、参照文末尾の「。」だけがない。短い英語は `wrap5-en-short.png` と `wrap5-en-short-zoom.png` で確認した。原文は「The green train arrives at the station」／「just before noon.」の 2 行で、単語の途中で切れていない。
+
+確認ログは `logs/wrap-final-listener.log` と `logs/wrap-final-speaker.log`。
 
 ### 遅延とフレーム時間
 

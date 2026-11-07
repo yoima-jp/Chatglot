@@ -43,3 +43,65 @@ WER and CER are percentages. The lower value within each language is bolded; WER
 Whisper Small has the lowest mean WER and strong results in every WER language, but requires about 1.2–1.3 GiB after processing and takes about 2 seconds for the six-second probe. Whisper Base is a quicker, lower-memory compromise, but French remains weak. SenseVoice is extremely fast and strong on Chinese, Japanese, Korean, and English; its unsupported European-language outputs are effectively unusable. Omnilingual covers this set and has competitive WER, but its six-second latency (2.561 s) and 0.4237 RTF leave little real-time headroom, and it provides no language ID. Whisper provides punctuation and language ID, both useful to translation; SenseVoice provides language IDs in its supported languages. Punctuation is not scored by FLEURS WER/CER.
 
 **Recommendation:** For multilingual game captions where translation quality, punctuation, and language ID all matter, use **Whisper Base / auto** as the practical starting point: 0.671-second six-second latency, about 682 MiB after processing, and automatic language IDs in the tested set (German and Portuguese 7/8, others 8/8). The app's default speech-language setting is `auto`, so this row reflects its default. Use Whisper Small / auto when maximum tested transcription quality justifies its higher memory and latency. Use SenseVoice for supported East Asian languages when minimum delay and memory take priority, with a fallback for other languages. These measurements omit concurrent Minecraft load, so small-model latency and headroom on a gaming PC should be confirmed in that environment.
+
+## Speech-tail threshold comparison
+
+All versions processed the same 308 inputs with `:common:voiceBench`, Whisper Base, automatic language detection, two threads, and three decode repetitions: 72 pinned FLEURS clips (eight in each of nine languages) plus five SAPI clips (three English, two Japanese), each clean and with additive Gaussian white noise at −55, −45, or −35 dBFS RMS. Noise was added after conversion to 16 kHz mono PCM16 and reused across versions. Version 1 is `496d8c8` (`eb717c2`'s parent, before tail preservation); version 2 is `eb717c2` (absolute frame RMS 100); version 3 is the relative implementation (7% of voiced RMS or 1.3× the estimated noise RMS, whichever is higher).
+
+FLEURS WER is the equal-weight mean of German, English, Spanish, French, Portuguese, and Russian rates; FLEURS CER is the equal-weight mean of Japanese, Korean, and Chinese rates. SAPI WER uses the three English clips and CER the two Japanese clips. “Inserted clips” counts clips with at least one reference-absent inserted word (or character for CER languages), after lowercasing, NFKC normalization, and punctuation removal. Mean duration includes rejected clips as 0 seconds. This quality comparison did not use the catalog runner's 35% CPU wait; decode timing is not compared here.
+
+| Dataset | Added noise | Version | WER | CER | Inserted clips | Mean output duration |
+|---|---:|---|---:|---:|---:|---:|
+| FLEURS | none | No tail (496d8c8) | 30.97% | 26.55% | 30/72 | 5.15 s |
+| FLEURS | none | Absolute 100 (eb717c2) | 27.60% | 25.70% | 28/72 | 5.40 s |
+| FLEURS | none | Relative 7% / 1.3× | 27.54% | 25.42% | 30/72 | 5.49 s |
+| FLEURS | −55 dBFS | No tail (496d8c8) | 51.62% | 43.02% | 27/72 | 4.63 s |
+| FLEURS | −55 dBFS | Absolute 100 (eb717c2) | 51.92% | 43.51% | 31/72 | 4.89 s |
+| FLEURS | −55 dBFS | Relative 7% / 1.3× | 52.36% | 43.58% | 31/72 | 4.85 s |
+| FLEURS | −45 dBFS | No tail (496d8c8) | 62.92% | 61.30% | 31/72 | 4.79 s |
+| FLEURS | −45 dBFS | Absolute 100 (eb717c2) | 61.99% | 60.56% | 32/72 | 5.18 s |
+| FLEURS | −45 dBFS | Relative 7% / 1.3× | 62.13% | 60.87% | 32/72 | 4.95 s |
+| FLEURS | −35 dBFS | No tail (496d8c8) | 83.33% | 80.57% | 27/72 | 4.17 s |
+| FLEURS | −35 dBFS | Absolute 100 (eb717c2) | 83.56% | 80.25% | 27/72 | 4.29 s |
+| FLEURS | −35 dBFS | Relative 7% / 1.3× | 83.76% | 80.26% | 26/72 | 4.20 s |
+| SAPI | none | No tail (496d8c8) | 0.00% | 29.79% | 0/5 | 3.09 s |
+| SAPI | none | Absolute 100 (eb717c2) | 0.00% | 12.77% | 0/5 | 3.47 s |
+| SAPI | none | Relative 7% / 1.3× | 0.00% | 12.77% | 0/5 | 3.46 s |
+| SAPI | −55 dBFS | No tail (496d8c8) | 0.00% | 21.28% | 0/5 | 3.10 s |
+| SAPI | −55 dBFS | Absolute 100 (eb717c2) | 0.00% | 6.38% | 0/5 | 3.48 s |
+| SAPI | −55 dBFS | Relative 7% / 1.3× | 0.00% | 6.38% | 0/5 | 3.46 s |
+| SAPI | −45 dBFS | No tail (496d8c8) | 0.00% | 21.28% | 0/5 | 3.10 s |
+| SAPI | −45 dBFS | Absolute 100 (eb717c2) | 0.00% | 0.00% | 0/5 | 3.89 s |
+| SAPI | −45 dBFS | Relative 7% / 1.3× | 0.00% | 6.38% | 0/5 | 3.46 s |
+| SAPI | −35 dBFS | No tail (496d8c8) | 0.00% | 25.53% | 0/5 | 3.10 s |
+| SAPI | −35 dBFS | Absolute 100 (eb717c2) | 0.00% | 8.51% | 1/5 | 3.89 s |
+| SAPI | −35 dBFS | Relative 7% / 1.3× | 0.00% | 25.53% | 0/5 | 3.33 s |
+
+On clean FLEURS, the relative version slightly improves over version 2 in both mean WER and CER. The clean SAPI Japanese outputs retain “見えます” and “会いましょう”. Under all three added-noise levels, the relative version's mean output duration is shorter than version 2 for both datasets, and its inserted-clip count does not increase.
+
+### 50 Hz persistent tone
+
+The same 77 clean FLEURS/SAPI inputs were also mixed with a continuous 50 Hz sine tone at −55, −45, or −35 dBFS RMS after conversion to 16 kHz mono PCM16. Each tone mix was reused across the three versions; all other benchmark settings and metric definitions are the same as above.
+
+| Dataset | Tone RMS | Version | WER | CER | Inserted clips | Mean output duration |
+|---|---:|---|---:|---:|---:|---:|
+| FLEURS | −55 dBFS | No tail (496d8c8) | 44.78% | 34.75% | 26/72 | 4.66 s |
+| FLEURS | −55 dBFS | Absolute 100 (eb717c2) | 43.09% | 32.39% | 26/72 | 4.91 s |
+| FLEURS | −55 dBFS | Relative 7% / 1.3× | 43.74% | 32.67% | 26/72 | 4.87 s |
+| FLEURS | −45 dBFS | No tail (496d8c8) | 44.57% | 34.37% | 21/72 | 4.80 s |
+| FLEURS | −45 dBFS | Absolute 100 (eb717c2) | 43.79% | 32.83% | 19/72 | 5.19 s |
+| FLEURS | −45 dBFS | Relative 7% / 1.3× | 43.34% | 33.90% | 19/72 | 4.97 s |
+| FLEURS | −35 dBFS | No tail (496d8c8) | 51.78% | 59.57% | 20/72 | 4.03 s |
+| FLEURS | −35 dBFS | Absolute 100 (eb717c2) | 52.17% | 58.69% | 20/72 | 4.16 s |
+| FLEURS | −35 dBFS | Relative 7% / 1.3× | 51.78% | 58.83% | 20/72 | 4.08 s |
+| SAPI | −55 dBFS | No tail (496d8c8) | 0.00% | 21.28% | 0/5 | 3.10 s |
+| SAPI | −55 dBFS | Absolute 100 (eb717c2) | 0.00% | 6.38% | 0/5 | 3.48 s |
+| SAPI | −55 dBFS | Relative 7% / 1.3× | 0.00% | 0.00% | 0/5 | 3.46 s |
+| SAPI | −45 dBFS | No tail (496d8c8) | 0.00% | 23.40% | 0/5 | 3.09 s |
+| SAPI | −45 dBFS | Absolute 100 (eb717c2) | 0.00% | 6.38% | 0/5 | 3.88 s |
+| SAPI | −45 dBFS | Relative 7% / 1.3× | 0.00% | 6.38% | 0/5 | 3.46 s |
+| SAPI | −35 dBFS | No tail (496d8c8) | 0.00% | 19.15% | 0/5 | 3.11 s |
+| SAPI | −35 dBFS | Absolute 100 (eb717c2) | 0.00% | 0.00% | 0/5 | 3.90 s |
+| SAPI | −35 dBFS | Relative 7% / 1.3× | 0.00% | 8.51% | 0/5 | 3.28 s |
+
+At all three tone levels, the relative version has shorter mean output duration than version 2 for both datasets, with no increase in inserted clips.

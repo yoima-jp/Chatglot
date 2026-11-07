@@ -113,8 +113,7 @@ public final class VoiceCaptionController {
             if (!VoiceCaptionRenderer.isActive(caption, now, durationMillis)) {
                 continue;
             }
-            if (VoiceCaptionRenderer.isAboveHead(config) && caption.entityId() != null
-                && VoiceCaptionRenderer.wasRenderedRecently(caption.entityId(), now)) {
+            if (!VoiceCaptionRenderer.shouldRenderInHud(caption, config, now)) {
                 continue;
             }
             int alpha = VoiceCaptionRenderer.alpha(caption, now, durationMillis);

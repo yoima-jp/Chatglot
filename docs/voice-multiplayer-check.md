@@ -7,10 +7,10 @@
 - 専用サーバー: Fabric、`online-mode=false`、`server-ip=127.0.0.1`、SVC `2.6.27+26.3`。
 - Speaker: SVC クライアント。Listener: SVC と Chatglot を入れた Fabric クライアント。
 - CPU: Intel Core i5-13400F (10 コア / 16 論理プロセッサ)。GPU: NVIDIA GeForce RTX 3060。
-- Listener: 描画距離 16、シミュレーション距離 12、Fancy、VSync 有効、上限 120 FPS。測定中は平均 29–30 FPS、最低 29 FPS（1 FPS 換算で約 33.3–34.5 ms）。
-- Listener の字幕設定: 有効、ローカル `whisper-base`、表示 `above_head`、発話言語自動判定、翻訳有効、翻訳先 JA、原文表示有効。字幕表示時間はハーネスが 30 秒に設定。
+- Speaker、Listener、専用サーバーは同じ PC で動かした。Listener の `options.txt` は `inactivityFpsLimit:"minimized"`、`enableVsync:false`、`maxFps:260`。測定中は 30 FPS への張り付きはなく、平均は測定区間により約 777–1,205 FPS。
+- Listener の字幕設定: 有効、ローカル `whisper-base`（認識スレッド 2）、表示 `above_head`、発話言語自動判定、翻訳有効、翻訳先 JA、原文表示有効。字幕表示時間はハーネスが 30 秒に設定。
 - Gradle の準備タスクが両クライアントの SVC を VOICE・有効・非ミュートに設定し、Listener の話者音量は各ケースの `volume` 値に合わせる。
-- SAPI 3 種と FLEURS 4 種を使い、英語・日本語を再生。すべて 48 kHz、モノラル、16-bit PCM。
+- SAPI 3 種、日本語 2 種、FLEURS 4 種に加え、14.7 秒の英語 SAPI 発話を使った。すべて 48 kHz、モノラル、16-bit PCM。
 
 ## 実行方法
 
@@ -101,41 +101,76 @@ Speaker の PCM は SVC クライアントの `MergeClientSoundEvent` に注入�
 
 ## 確認結果
 
-「描画遅延」は最後の受信フレームから、既存の HUD 描画処理または上頭テキストの `SubmitNodeCollector` に初回送出されるまでの実測時間。画面合成後のピクセル時刻ではなく、次の描画フレームで表示される。FPS 30 の区間では垂直同期による追加待ちは最大約 33.3 ms。描画フックは開発用ソースセットだけに置いた。
+今回は項目 1〜8 を再確認した。字幕の描画時刻は、受信終了から HUD または頭上描画フックへの初回送出まで。フレーム計測は Listener の GameRenderer 呼び出し間隔から算出した。発話前区間は最初の受信フレームの 3 秒前から、受信区間は最初から最後の受信フレームまで、認識区間は認識処理の開始から完了まで、終了後区間は認識完了後 3 秒間。フレーム時間は平均・中央値・p99・最大を記録した。描画フックは開発用ソースセットだけにある。
 
 | 項目 | 結果 | 根拠 |
 | --- | --- | --- |
-| Speaker の頭上に英語原文と日本語訳 | 合格。画面で Speaker の名札より上に両方表示された。 | `01-above-head-en.png` |
-| Speaker が画面外のときの HUD フォールバック | 合格。カメラを反対向きにしても Speaker 名付きで表示された。 | `02-hud-fallback.png` |
-| `hud_only` 表示 | 合格。HUD に表示され、エンティティ頭上には字幕が出なかった。 | `03-hud-only.png` |
-| Speaker の音量 0 | 合格。SVC 受信 180 フレーム、字幕なし。判定は `rxFrames > 0` かつ `caption=none` の場合だけ合格。0 フレーム受信または字幕生成は不合格として記録する。検証後は音量 1.0 に復帰。 | `04-volume-zero.png`, `07-measurement-evidence.log` |
-| 短い間隔の連続発話 | 合格。250 ms 間隔の 2 発話の認識・翻訳が 1→2 の順で記録され、古い結果の後着はなかった。画像は新しい 2 件目を表示。 | `05-sequence-order.png`, `07-measurement-evidence.log` |
-| `/chatglot voice status` | 合格。字幕と SVC 接続、モデル準備、カウンターが表示された。 | `06-voice-status.png`, `logs/06-voice-status.txt` |
-| 遅延・FPS | 計測完了。各発話の描画送出、翻訳送出、認識時間を下表に記録。FPS は平均 29–30、最低 29。 | `07-measurement-evidence.log` |
-| 参照文との一致 | 部分合格。SAPI 英語 3/3 と連続発話 2/2 は一致。SAPI 日本語 0/2、FLEURS 英語 0/2、日本語 0/2 は不一致。大小文字・句読点を無視して比較。 | `07-measurement-evidence.log` |
+| 1. Speaker の頭上に英語字幕と訳文 | 合格。Speaker 向きの公式 10 ケース（9 素材と約 15 秒の発話）はすべて最初の surface が above_head。HUD の初回表示は 0 件。 | recheck/screenshots/01-above-head-en.png、05-sequence-order.png、09-long-speech.png、recheck/logs/07-measurement-evidence.log |
+| 2. Speaker が画面外の場合 | 合格。カメラを反対向きにすると HUD にフォールバック。エンティティ字幕の HUD フォールバック待ち時間は 250 ms。 | recheck/screenshots/02-hud-fallback.png |
+| 3. hud_only | 合格。HUD に表示され、頭上には出ない。 | recheck/screenshots/03-hud-only.png |
+| 4. Speaker 音量 0 | 合格。SVC 受信 180 フレーム、字幕なし。 | recheck/screenshots/04-volume-zero.png、recheck/logs/07-measurement-evidence.log |
+| 5. 250 ms 間隔の連続発話 | 合格。受信と認識結果は 1→2 の順で、画面には新しい 2 件目だけが表示された。各行を参照文と照合した。 | recheck/screenshots/05-sequence-order.png |
+| 6. voice status | 合格。字幕、SVC 接続、Whisper Base 準備完了、カウンターを確認。撮影時点で recognized 14、translated 7、queue drops 0。 | recheck/screenshots/06-voice-status.png |
+| 7. FPS と遅延 | 再測定済み。AFK 30 FPS 制限や VSync に張り付かず、フレーム時間分布と各処理時間を記録した。 | 下表、recheck/logs/07-measurement-evidence.log |
+| 8. 音声認識精度 | 再測定済み。完全一致だけでなくクリップ平均 WER / CER を記録。 | 下表、recheck/asr/asr-comparison.tsv |
 
-「初回画面」は最初に画面へ出た面（HUD / 頭上）。`above_head` 設定でも、字幕ストア更新とエンティティ描画の位相によって最初の一回が HUD になる場合があった。`01-above-head-en.png` では最終表示が頭上であることを目視確認した。認識・翻訳が同じ描画フレームに間に合った場合、両方の表示遅延は同じ値になる。FPS は発話前 3 秒 / 認識中 / 翻訳データ更新後 3 秒の平均 FPS（括弧内は最低 FPS）。
+頭上字幕は entity 付きの間、作成直後から HUD に流さず、250 ms 経過後も頭上に一度も送出されなかった場合に限り HUD にフォールバックする。画面外の話者では従来どおり HUD に出て、hud_only と entity なしの字幕も従来どおり HUD に出る。
 
-| 素材 | 参照文 | 認識結果 | 翻訳 | 初回画面 | 音声末→表示 ms | 認識 ms | 音声末→訳表示 ms | FPS 前 / 認識中 / 後 (平均/最低) |
-| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |
-| SAPI EN 01 | Hello, this is a live voice caption test. | Hello, this is a live voice caption test. | こんにちは、生音声字幕テストです。 | HUD | 353.47 | 329.80 | 353.47 | 30/30 · 30/30 · 30/30 |
-| SAPI EN 02 | The green train arrives at the station just before noon. | The green train arrives at the station just before noon. | 緑色の電車は正午前に駅に到着します。 | HUD | 411.85 | 395.84 | 411.85 | 30/29 · 29/29 · 30/29 |
-| SAPI EN 03 | Please leave the silver lantern beside the old stone bridge. | Please leave the silver lantern beside the old stone bridge. | 古い石橋の横にある銀の灯籠を残してください。 | HUD | 448.29 | 433.77 | 448.29 | 30/30 · 30/30 · 30/30 |
-| SAPI JA 01 | 今日は空がよく晴れていて、遠くの山まできれいに見えます。 | 床空がよく晴れていて、遠くの山まで綺麗に見 | 同言語のため翻訳なし | HUD | 685.02 | 676.93 | — | 30/29 · 30/30 · 30/30 |
-| SAPI JA 02 | 明日の午後、駅前の小さなカフェで会いましょう。 | 明日の午後、駅前の小さなカフェで会い | 同言語のため翻訳なし | HUD | 708.52 | 697.53 | — | 30/30 · 30/30 · 30/29 |
-| FLEURS EN 01 | He did not set a figure for the cuts, saying they will be made based on China's economic output. | He did not set a figure for the cut saying they will be made based on China's economic output. | 同氏は、中国の経済生産高に基づいて削減額が決定されると述べ、削減額については明らかにしなかった。 | HUD | 714.60 | 702.68 | 714.60 | 30/30 · 30/30 · 30/29 |
-| FLEURS EN 02 | The hot chocolate is up to Belgian standards. Fruit juices are pricey but excellent. | The hot chocolate is up to Belgian standards. Freefuses are pricey but excellent. | ホットチョコレートはベルギーの基準に達しています。フリーヒューズは高価ですが優れています。 | HUD | 588.61 | 580.12 | 588.61 | 30/30 · 30/30 · 30/30 |
-| FLEURS JA 01 | 現在、翅を折り返すことができない昆虫はトンボとカゲロウのみです。 | 現在、羽を折り返すことができない勘労は、とんもと羽べるのみです。 | 同言語のため翻訳なし | HUD | 1019.81 | 982.99 | — | 30/30 · 30/30 · 30/29 |
-| FLEURS JA 02 | 群島や湖では、必ずしもヨットは必要ありません。 | 軍統や水浴びでは必ずしもよっとは必要ありません。 | 同言語のため翻訳なし | HUD | 587.62 | 569.88 | — | 30/30 · 30/30 · 30/29 |
-| 連続 SAPI EN 01 | Hello, this is a live voice caption test. | Hello, this is a live voice caption test. | こんにちは、生音声字幕テストです。 | HUD | 364.56 | 357.44 | 364.56 | 30/29 · 29/29 · 30/29 |
-| 連続 SAPI EN 02 | The green train arrives at the station just before noon. | The green train arrives at the station just before noon. | 緑色の電車は正午前に駅に到着します。 | 頭上 | 455.07 | 423.05 | 455.07 | 30/30 · 30/30 · 30/30 |
+### 長文と日本語の画面照合
 
-ステータス画面の撮影時点では `gate accepted 11 / rejected 0 · muted frames 180 · out-of-range frames 0`、`recognized 11 · translated 7 · queue drops 0`。FPS の計測ウィンドウ外では起動直後に 113–118 FPS の読み値もあったが、ケース計測中の表の値は安定していた。
+日本語の頭上画像 recheck/screenshots/08-japanese-above-head.png を開き、参照文「明日の午後、駅前の小さなカフェで会いましょう。」と一文字ずつ照合した。表示は「明日の午後、駅前の小さなカフェで会いましょう」で、本文は一致するが末尾の「。」1 文字がない。音声認識ログでは句読点を除いた正規化一致として扱われているため、この差は画像確認の結果として明記する。
+
+約 14.7 秒の発話は recheck/screenshots/09-long-speech.png と拡大画像を開いて照合した。訳文は「最初の旅客列車は静かな駅を 6 時に出発します。古い石橋を渡り、緑の谷を抜け、店が開く前に海岸に到着します。チケットを準備して、青い看板の下でお待ちください。」の全 4 行が最後まで表示されている。原文は訳文の後の 3 行に入り、残りの末尾に … が付く。句読点だけの行、句読点で始まる行はない。連続発話の画像でも新しい字幕の全文を確認した。
+
+### 遅延とフレーム時間
+
+測定時の Listener は inactivityFpsLimit=minimized、enableVsync=false、maxFps=260。発話中の平均 FPS は 777〜1088、発話前 3 秒は 1045、認識完了後 3 秒は 1037 で、30 FPS 制限には張り付かなかった。フレーム時間はレンダーフック間の実測値。下表は SAPI 英語 03 の各区間。
+
+| 区間 | FPS 平均 / 最低 | フレーム時間 平均 / 中央値 / p99 / 最大 (ms) |
+| --- | ---: | --- |
+| 発話前 3 秒 | 1044.8 / 112.2 | 0.96 / 0.71 / 4.16 / 8.91 |
+| 受信中 | 1088.4 / 92.6 | 0.92 / 0.69 / 4.05 / 10.79 |
+| 認識中 | 777.1 / 90.7 | 1.29 / 0.93 / 4.74 / 11.03 |
+| 認識完了後 3 秒 | 1037.1 / 112.3 | 0.96 / 0.70 / 4.12 / 8.90 |
+
+長文の受信中には最大 154.37 ms のフレーム間隔があり、ヒッチも最大値に残る。認識スレッド数は 2。CPU は Intel Core i5-13400F、GPU は RTX 3060。Speaker、Listener、専用サーバーは同じ PC 上で動作した。
+
+翻訳は Listener 専用の翻訳キャッシュを resetVoiceMultiplayerControl で空にして測定した。SAPI 英語 03 は cache MISS。受信終了から認識表示まで 506.35 ms、翻訳表示まで 877.55 ms、翻訳は認識表示より 371.21 ms 遅れた。認識処理自体は 501.37 ms。比較用の先行ケース 01、02 と長文再撮影は cache HIT だったため、ネットワーク遅延の代表値には使っていない。
+
+### 実機認識精度
+
+WER / CER は各クリップ単位で算出し、ここではクリップ間の単純平均。日本語など空白区切りのない言語では WER の意味が限られるため、CER も併記した。完全一致は大小文字と句読点を無視する。
+
+| 素材 | 完全一致 | 平均 WER | 平均 CER |
+| --- | ---: | ---: | ---: |
+| SAPI 英語 3 件 | 3/3 | 0.0000 | 0.0000 |
+| SAPI 日本語 2 件 | 1/2 | 0.5000 | 0.1154 |
+| FLEURS 英語 2 件 | 0/2 | 0.0964 | 0.0501 |
+| FLEURS 日本語 2 件 | 0/2 | 1.0000 | 0.3571 |
+| 全 9 件 | 4/9 | 0.3548 | 0.1161 |
+
+### 日本語の語尾欠けの切り分け
+
+原因は SpeechAudioProcessor の発話末尾トリムだった。活動検出の終端は音声レベルが下がった最後の母音・摩擦音より手前になり、以前の 18% 相対しきい値が語尾の弱い音を切り落としていた。SAPI 日本語 01 の raw WAV は 4.88 秒、処理後は 3.70 秒から 4.22 秒へ、02 は 4.30 秒、処理後は 3.32 秒から 3.66 秒へ延びた。WAV 末尾には 760 ms 以上の無音があった。実際に SVC で受け取ったのは 01 が約 4.9 秒（245 フレーム）、02 が約 4.34 秒（217 フレーム）で、入力全体が欠けていたわけではない。
+
+Chatglot の音声処理後と SVC 受信 PCM を whisper-base に渡すと、両方とも語尾を復元した。01 は「見えます」まで、02 は「会いましょう」まで出た。一方、01 の先頭「今日は空が」は「床空が」と誤認され、モデルの認識誤りは残る。処理は検出終端後 500 ms を調べ、RMS 100 以上の最後の 20 ms 音声枠から 300 ms を残す。無音末尾の長さでは説明できず、原因は本番のトリム処理と確認できた。
+
+同じ日本語 WAV を 16 kHz 変換のみの raw 入力、本番の AudioSegmenter / PcmResampler / SpeechAudioProcessor / SpeechLevelNormalizer 後の入力で比較し、自動言語判定と ja 指定、whisper-base / whisper-small、tailPaddings 0 / 300 / 1000 ms も試した。実際の受信 PCM では tailPaddings によらず同じ語尾が得られ、LocalSpeechEngine の設定は変更していない。全比較結果と音声はリポジトリ外の recheck/asr と recheck/rx-probe に保存した。
+
+docs/voice-bench-results.md の手順に沿った FLEURS 72 クリップの whisper-base / 自動判定 / 2 スレッド / 3 回デコード比較では、英語 WER は変更前後とも 12.58%、日本語 CER は 33.02% から 31.16% へ改善し、72 件中のゲート誤拒否は前後とも 0 件だった。SAPI 英語も 3/3 一致を維持した。ベンチマーク TSV は recheck/asr/voice-bench-before.tsv と recheck/asr/voice-bench-after.tsv。
+
+実機受信 PCM での whisper-base は 4/9 一致、平均 WER 0.3468 / CER 0.1431。whisper-small は 5/9 一致、平均 WER 0.2857 / CER 0.0658。モデル差も測定したが、語尾欠けの主因は Chatglot のトリムにあった。
+
+## 再測定ファイル
+
+スクリーンショット、Listener / Speaker / server のログ、ケース別結果、フレーム統計、ASR 比較、受信音声は C:/lw/_artifacts/chatglot-voice/multiplayer/recheck/ に保存した。ログ要約は recheck/logs/07-measurement-evidence.log。素材音声、Whisper モデル、画像、ログはリポジトリに含めない。
 
 ## 問題・修正
 
-- SAPI 日本語と FLEURS の認識精度は不十分だった。日本語 4 件と FLEURS 英語 2 件が参照文に一致しなかった。ローカル Whisper 認識の精度問題で、字幕表示・SVC 接続の不具合ではないため本番コードは変更していない。
-- 実行中に専用サーバーが無人 60 秒で停止し、クライアント接続待ちが進まない事象があった。開発用 `server.properties` を `pause-when-empty-seconds=0` に変更し、新設定で再起動後、無人のまま 60 秒を超えても停止しないことを確認した。
-- 制御ファイルは外部 run ディレクトリに残るため、以前の `cases.tsv` を Speaker が再送することがあった。起動前に `resetVoiceMultiplayerControl` を実行する手順を追加した。
-- 実測中に本番コードの修正は不要だった。描画・認識・SVC の計測フック、無音マイク、制御ファイル操作はすべて開発用ソースセット。
-- 既存の `docs/voice-gametest.md` はシングルプレイのエンティティ音声チャネル確認を説明しており、今回の専用サーバー・別プレイヤー確認と矛盾しない。
+- entity 付き字幕の HUD 一瞬表示は、初回頭上描画前に HUD 判定が走るフレーム順序が原因だった。作成後 250 ms の猶予を設け、期限後も頭上に描画されなかった字幕だけを HUD に出す。
+- 頭上の 3 行 / 160 px 上限では長い訳文が切れていたため、7 行 / 200 px に広げ、訳文を優先し、原文は残りの行に配置する。切れた行には … を付け、句読点だけの行や句読点始まりを作らず、新しい字幕を優先する。
+- 語尾欠けは本番の音声トリムが原因だった。quiet tail の保持を加え、FLEURS ベンチマークで英語の悪化がなく、日本語 CER は改善した。
+- FPS / 翻訳遅延の旧値は破棄した。FPS 制限設定を更新し、冷えた翻訳キャッシュで測り直した。
+- dev ハーネスとフックは voiceMultiplayer ソースセットに限定した。通常 jar の内容をビルド後に実際に検査する。
+
+既存の docs/voice-gametest.md はシングルプレイのエンティティ音声チャネル確認を扱い、今回の専用サーバーでの別プレイヤー確認とは範囲が異なる。

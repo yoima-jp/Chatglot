@@ -8,7 +8,10 @@ import io.github.chatglot.voice.VoiceCaption;
 import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
 import io.github.chatglot.voice.local.LocalTranscript;
 import de.maxhenkel.voicechat.VoicechatClient;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -22,8 +25,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -47,13 +55,14 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
     private static final Path READY_FILE = configuredPath("chatglot.voice.multiplayer.ready-file");
     private static final Path SCREENSHOT_FILE = configuredPath("chatglot.voice.multiplayer.screenshot-file");
     private static final Path COMMAND_FILE = configuredPath("chatglot.voice.multiplayer.command-file");
+    private static final Path RECEIVE_CAPTURE_DIR = configuredPath("chatglot.voice.multiplayer.capture-dir");
     private static final String ROLE = System.getProperty("chatglot.voice.multiplayer.role", "");
     private static final List<CaseState> CASE_ORDER = new CopyOnWriteArrayList<>();
     private static final Map<Long, CaseState> CAPTION_CASES = new ConcurrentHashMap<>();
     private static final Map<String, ArrayDeque<RecognitionTiming>> RECOGNITION_TIMINGS = new ConcurrentHashMap<>();
     private static final AtomicReference<UUID> SPEAKER_UUID = new AtomicReference<>();
-    private static final List<FpsSample> FPS_SAMPLES = new CopyOnWriteArrayList<>();
-    private static final ArrayDeque<Integer> RECENT_FPS = new ArrayDeque<>();
+    private static final AtomicLong LAST_FRAME_NANOS = new AtomicLong();
+    private static final ConcurrentLinkedDeque<FrameTimeSample> FRAME_TIME_SAMPLES = new ConcurrentLinkedDeque<>();
 
     private static volatile boolean voiceChatConnected;
     private static volatile boolean modelStaged;
@@ -233,6 +242,39 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
         }
     }
 
+    public static void recordTranslationCacheLookup(String text, boolean hit) {
+        if (!isListener() || text == null || text.isBlank()) {
+            return;
+        }
+        String key = normalize(text);
+        CaseState state = CASE_ORDER.stream()
+            .filter(candidate -> candidate.transcript != null && !candidate.translationCacheLookupSeen
+                && normalize(candidate.transcript).equals(key))
+            .findFirst()
+            .orElse(null);
+        if (state != null) {
+            state.translationCacheLookupSeen = true;
+            state.translationCacheHit = hit;
+        }
+    }
+
+    public static void recordFrameTime(long nowNanos) {
+        if (!isListener() || nowNanos <= 0L) {
+            return;
+        }
+        long previous = LAST_FRAME_NANOS.getAndSet(nowNanos);
+        if (previous <= 0L || nowNanos <= previous) {
+            return;
+        }
+        FRAME_TIME_SAMPLES.addLast(new FrameTimeSample(nowNanos, nowNanos - previous));
+        long cutoff = nowNanos - 60_000_000_000L;
+        FrameTimeSample oldest = FRAME_TIME_SAMPLES.peekFirst();
+        while (oldest != null && oldest.nanos() < cutoff) {
+            FRAME_TIME_SAMPLES.pollFirst();
+            oldest = FRAME_TIME_SAMPLES.peekFirst();
+        }
+    }
+
     public static void recordAboveHeadRender(List<VoiceCaption> captions) {
         recordRenderedCaptions(captions, "above_head", System.nanoTime());
     }
@@ -263,8 +305,9 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
                     ChatglotRuntime.get().configManager().get().voiceCaptionDurationSeconds * 1_000L)) {
                 continue;
             }
-            if ("hud".equals(surface) && VoiceCaptionRenderer.isAboveHead(ChatglotRuntime.get().configManager().get())
-                && caption.entityId() != null && VoiceCaptionRenderer.wasRenderedRecently(caption.entityId(), nowMillis)) {
+            if ("hud".equals(surface) && !VoiceCaptionRenderer.shouldRenderInHud(
+                caption, ChatglotRuntime.get().configManager().get(), nowMillis
+            )) {
                 continue;
             }
             CaseState caseState = CAPTION_CASES.get(caption.utteranceId());
@@ -310,26 +353,17 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
             activeReceiveCase.receiveEndNanos = now;
             activeReceiveCase.receivedFrames++;
             activeReceiveCase.receivedSamples += audio.length;
+            for (short sample : audio) {
+                activeReceiveCase.receivedSumSquares += sample * (long) sample;
+                activeReceiveCase.receivedPeak = Math.max(activeReceiveCase.receivedPeak, Math.abs((int) sample));
+            }
+            activeReceiveCase.receivedAudioFrames.add(audio.clone());
             lastReceiveNanos = now;
         }
     }
 
     private static void clientTick(Minecraft client) {
         long now = System.nanoTime();
-        int fps = client.getFps();
-        if (fps > 0) {
-            FPS_SAMPLES.add(new FpsSample(now, fps));
-            if (FPS_SAMPLES.size() > 2_000) {
-                FPS_SAMPLES.remove(0);
-            }
-            synchronized (RECENT_FPS) {
-                RECENT_FPS.addLast(fps);
-                while (RECENT_FPS.size() > 80) {
-                    RECENT_FPS.removeFirst();
-                }
-            }
-        }
-
         client.options.pauseOnLostFocus = false;
         if (isListener() && client.level != null && client.player != null && !tutorialSuppressed) {
             client.getTutorial().setStep(TutorialSteps.NONE);
@@ -458,9 +492,6 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
                 CaseState state = new CaseState(spec);
                 CASE_ORDER.add(state);
                 states.add(state);
-                synchronized (RECENT_FPS) {
-                    state.fpsBefore.addAll(RECENT_FPS);
-                }
             }
             activeCases = List.copyOf(states);
             receiveCaseIndex = 0;
@@ -634,9 +665,40 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
             state.receiveEndNanos = last;
             activeReceiveCase = null;
             receiveCaseIndex++;
-            LOGGER.info("VOICE_MULTIPLAYER_RECEIVE_END: id={}, frames={}, samples={}, rxWindowMs={}",
+            double audioRms = state.receivedSamples == 0 ? 0.0D
+                : Math.sqrt(state.receivedSumSquares / (double) state.receivedSamples);
+            LOGGER.info("VOICE_MULTIPLAYER_RECEIVE_END: id={}, frames={}, samples={}, pcmRms={}, pcmPeak={}, rxWindowMs={}",
                 state.spec.id(), state.receivedFrames, state.receivedSamples,
+                String.format(Locale.ROOT, "%.2f", audioRms), state.receivedPeak,
                 delayMs(state.firstReceiveNanos, state.receiveEndNanos));
+            saveReceivedAudio(state);
+        }
+    }
+
+    private static void saveReceivedAudio(CaseState state) {
+        if (RECEIVE_CAPTURE_DIR == null || state.receivedSamples == 0) {
+            return;
+        }
+        try {
+            Files.createDirectories(RECEIVE_CAPTURE_DIR);
+            ByteBuffer pcm = ByteBuffer.allocate(state.receivedSamples * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            for (short[] frame : state.receivedAudioFrames) {
+                for (short sample : frame) {
+                    pcm.putShort(sample);
+                }
+            }
+            AudioFormat format = new AudioFormat(48_000.0F, 16, 1, true, false);
+            Path destination = RECEIVE_CAPTURE_DIR.resolve(state.spec.id() + ".wav");
+            try (AudioInputStream stream = new AudioInputStream(
+                new ByteArrayInputStream(pcm.array()), format, state.receivedSamples
+            )) {
+                AudioSystem.write(stream, javax.sound.sampled.AudioFileFormat.Type.WAVE, destination.toFile());
+            }
+            LOGGER.info("VOICE_MULTIPLAYER_RECEIVE_AUDIO_SAVED: id={}, file={}, samples={}",
+                state.spec.id(), destination, state.receivedSamples);
+        } catch (IOException failure) {
+            LOGGER.warn("VOICE_MULTIPLAYER_RECEIVE_AUDIO_SAVE_FAILED: id={}, error={}",
+                state.spec.id(), failure.toString());
         }
     }
 
@@ -664,7 +726,8 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
     private static void logCaseResultsAfterSampling(long now) {
         synchronized (STATE_LOCK) {
             for (CaseState state : CASE_ORDER) {
-                if (state.resultLogged || state.translationNanos == 0L || now - state.translationNanos < 3_000_000_000L) {
+                if (state.resultLogged || state.translationNanos == 0L || state.recognitionFinishedNanos == 0L
+                    || now - state.recognitionFinishedNanos < 3_000_000_000L) {
                     continue;
                 }
                 logCaseResultIfReady(state, true);
@@ -673,31 +736,37 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
     }
 
     private static void logCaseResultIfReady(CaseState state, boolean includeAfterSamples) {
-        if (state.resultLogged || state.translationNanos == 0L) {
+        if (!includeAfterSamples || state.resultLogged || state.translationNanos == 0L
+            || state.recognitionFinishedNanos == 0L) {
             return;
         }
-        long afterEnd = includeAfterSamples ? state.translationNanos + 3_000_000_000L : 0L;
-        if (includeAfterSamples) {
-            state.resultLogged = true;
-        }
-        List<Integer> before = fpsValues(state.receiveEndNanos - 3_000_000_000L, state.receiveEndNanos);
-        List<Integer> during = fpsValues(state.recognitionStartedNanos, state.recognitionFinishedNanos);
-        List<Integer> after = includeAfterSamples ? fpsValues(state.translationNanos, afterEnd) : List.of();
+        state.resultLogged = true;
+        String beforeSpeech = frameStats(state.firstReceiveNanos - 3_000_000_000L, state.firstReceiveNanos);
+        String receiving = frameStats(state.firstReceiveNanos, state.receiveEndNanos);
+        String recognizing = frameStats(state.recognitionStartedNanos, state.recognitionFinishedNanos);
+        String afterRecognition = frameStats(
+            state.recognitionFinishedNanos, state.recognitionFinishedNanos + 3_000_000_000L
+        );
         boolean exact = normalize(state.spec.expected()).equals(normalize(state.transcript));
         LOGGER.info("VOICE_MULTIPLAYER_RESULT: id={}, mode={}, audio={}, reference='{}', transcript='{}', "
-                + "translation='{}', exactMatch={}, rxFrames={}, rxDelayMs={}, recognitionMs={}, translationDelayMs={}, "
+                + "translation='{}', exactMatch={}, wer={}, cer={}, rxFrames={}, rxDelayMs={}, recognitionMs={}, "
+                + "translationDelayMs={}, transcriptToTranslationDisplayMs={}, translationCache={}, "
                 + "renderSurface={}, transcriptRenderDelayMs={}, translationRenderDelayMs={}, "
-                + "fpsBefore={}, fpsDuring={}, fpsAfter={}, frameTimeBeforeMs={}, frameTimeDuringMs={}, frameTimeAfterMs={}",
+                + "frameStatsBeforeSpeech={}, frameStatsReceiving={}, frameStatsRecognition={}, frameStatsAfterRecognition={}",
             state.spec.id(), state.spec.display(), state.spec.audio().getFileName(), state.spec.expected(), state.transcript,
-            state.translation, exact, state.receivedFrames, delayMs(state.receiveEndNanos, state.transcriptNanos),
+            state.translation, exact, errorRate(state.spec.expected(), state.transcript, false),
+            errorRate(state.spec.expected(), state.transcript, true), state.receivedFrames,
+            delayMs(state.receiveEndNanos, state.transcriptNanos),
             state.recognitionNanos == 0L ? "unmatched" : state.recognitionNanos / 1_000_000.0D,
             state.translation.equals("(same language)") ? "n/a" : delayMs(state.receiveEndNanos, state.translationNanos),
+            state.translation.equals("(same language)") ? "n/a"
+                : delayMs(state.transcriptRenderedNanos, state.translationRenderedNanos),
+            state.translationCacheLookupSeen ? (state.translationCacheHit ? "HIT" : "MISS") : "unknown",
             state.renderSurface == null ? "n/a" : state.renderSurface,
             state.transcriptRenderedNanos == 0L ? "n/a" : delayMs(state.receiveEndNanos, state.transcriptRenderedNanos),
             state.translation.equals("(same language)") || state.translationRenderedNanos == 0L
                 ? "n/a" : delayMs(state.receiveEndNanos, state.translationRenderedNanos),
-            summarize(before), summarize(during), summarize(after), frameTime(summarize(before)), frameTime(summarize(during)),
-            frameTime(summarize(after)));
+            beforeSpeech, receiving, recognizing, afterRecognition);
     }
 
     private static void addRecognitionWindow(String text, RecognitionTiming timing) {
@@ -739,30 +808,70 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
         }
     }
 
-    private static List<Integer> fpsValues(long start, long end) {
+    private static String frameStats(long start, long end) {
         if (start <= 0L || end < start) {
+            return "n/a";
+        }
+        List<Long> intervals = FRAME_TIME_SAMPLES.stream()
+            .filter(sample -> sample.nanos() >= start && sample.nanos() <= end)
+            .map(FrameTimeSample::durationNanos)
+            .sorted()
+            .toList();
+        if (intervals.isEmpty()) {
+            return "n/a";
+        }
+        double averageMillis = intervals.stream().mapToLong(Long::longValue).average().orElse(0L) / 1_000_000.0D;
+        double medianMillis = percentileMillis(intervals, 0.50D);
+        double p99Millis = percentileMillis(intervals, 0.99D);
+        double maximumMillis = intervals.getLast() / 1_000_000.0D;
+        return String.format(Locale.ROOT,
+            "fpsAvg=%.1f/fpsMin=%.1f, frameMsAvg=%.2f/median=%.2f/p99=%.2f/max=%.2f/n=%d",
+            averageMillis <= 0.0D ? 0.0D : 1_000.0D / averageMillis,
+            maximumMillis <= 0.0D ? 0.0D : 1_000.0D / maximumMillis,
+            averageMillis, medianMillis, p99Millis, maximumMillis, intervals.size());
+    }
+
+    private static double percentileMillis(List<Long> sortedIntervals, double percentile) {
+        double position = (sortedIntervals.size() - 1) * percentile;
+        int lower = (int) Math.floor(position);
+        int upper = (int) Math.ceil(position);
+        double fraction = position - lower;
+        return (sortedIntervals.get(lower) * (1.0D - fraction) + sortedIntervals.get(upper) * fraction)
+            / 1_000_000.0D;
+    }
+
+    private static double errorRate(String reference, String hypothesis, boolean characters) {
+        List<String> expected = errorUnits(reference, characters);
+        List<String> actual = errorUnits(hypothesis, characters);
+        if (expected.isEmpty()) {
+            return actual.isEmpty() ? 0.0D : 1.0D;
+        }
+        int[] previous = new int[actual.size() + 1];
+        for (int column = 0; column <= actual.size(); column++) {
+            previous[column] = column;
+        }
+        for (int row = 1; row <= expected.size(); row++) {
+            int[] current = new int[actual.size() + 1];
+            current[0] = row;
+            for (int column = 1; column <= actual.size(); column++) {
+                int substitution = previous[column - 1]
+                    + (expected.get(row - 1).equals(actual.get(column - 1)) ? 0 : 1);
+                current[column] = Math.min(Math.min(previous[column] + 1, current[column - 1] + 1), substitution);
+            }
+            previous = current;
+        }
+        return previous[actual.size()] / (double) expected.size();
+    }
+
+    private static List<String> errorUnits(String text, boolean characters) {
+        String normalized = normalize(text);
+        if (normalized.isEmpty()) {
             return List.of();
         }
-        return FPS_SAMPLES.stream().filter(sample -> sample.nanos >= start && sample.nanos <= end)
-            .map(FpsSample::fps).toList();
-    }
-
-    private static String summarize(List<Integer> values) {
-        if (values.isEmpty()) {
-            return "n/a";
-        }
-        long average = Math.round(values.stream().mapToInt(Integer::intValue).average().orElse(0.0D));
-        int minimum = values.stream().mapToInt(Integer::intValue).min().orElse(0);
-        return average + " (min " + minimum + ", n=" + values.size() + ")";
-    }
-
-    private static String frameTime(String summary) {
-        try {
-            int fps = Integer.parseInt(summary.substring(0, summary.indexOf(' ')));
-            return fps <= 0 ? "n/a" : String.format(Locale.ROOT, "%.2f", 1_000.0D / fps);
-        } catch (RuntimeException ignored) {
-            return "n/a";
-        }
+        return characters
+            ? normalized.replace(" ", "").codePoints()
+                .mapToObj(codePoint -> new String(Character.toChars(codePoint))).toList()
+            : List.of(normalized.split(" "));
     }
 
     private static double delayMs(long start, long end) {
@@ -804,12 +913,13 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
 
     private static final class CaseState {
         private final CaseSpec spec;
-        private final List<Integer> fpsBefore = new CopyOnWriteArrayList<>();
         private volatile long firstReceiveNanos;
         private volatile long lastReceiveNanos;
         private volatile long receiveEndNanos;
         private volatile int receivedFrames;
         private volatile int receivedSamples;
+        private volatile long receivedSumSquares;
+        private volatile int receivedPeak;
         private volatile long captionId;
         private volatile long transcriptNanos;
         private volatile long translationNanos;
@@ -823,14 +933,17 @@ public final class VoiceMultiplayerHarnessClient implements ClientModInitializer
         private volatile String sourceLanguage;
         private volatile String renderSurface;
         private volatile boolean transcriptMatches;
+        private volatile boolean translationCacheLookupSeen;
+        private volatile boolean translationCacheHit;
         private volatile boolean resultLogged;
+        private final List<short[]> receivedAudioFrames = new ArrayList<>();
 
         private CaseState(CaseSpec spec) {
             this.spec = spec;
         }
     }
 
-    private record FpsSample(long nanos, int fps) {
+    private record FrameTimeSample(long nanos, long durationNanos) {
     }
 
     private record RecognitionTiming(long startedAtNanos, long finishedAtNanos, long elapsedNanos) {

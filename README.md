@@ -86,6 +86,8 @@ These are FLEURS results using eight clips per language after a simulated Simple
 
 The **Caption display** setting chooses **Above player** or **HUD only**. Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
 
+Above-player captions prioritize the newest utterance and its translation; the original transcript uses any remaining rows. Long text is shortened with an ellipsis when it exceeds the display limit.
+
 Captions are produced after a speaker pauses, not word by word. Accuracy varies with microphone quality, slang, and names. Local models use CPU and RAM while processing; a rare native speech-engine crash could close Minecraft.
 
 ### Commands and recordings

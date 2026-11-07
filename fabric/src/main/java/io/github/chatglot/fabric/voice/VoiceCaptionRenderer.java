@@ -27,11 +27,12 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.Vec3;
 
 public final class VoiceCaptionRenderer {
-    private static final int MAX_LINES = 3;
-    private static final int MAX_LINE_WIDTH = 160;
+    // Seven 200-pixel rows fit ordinary 15-second translations while keeping the world-space tag compact.
+    private static final int MAX_LINES = 7;
+    private static final int MAX_LINE_WIDTH = 200;
     private static final float NAME_TAG_GAP = 0.05F;
     private static final float FADE_MILLIS = 900.0F;
-    // Name-tag submission and HUD extraction happen in separate render phases, so a short time window avoids callback-order coupling.
+    // Wait briefly for the first name-tag submission before falling back to HUD, whose extraction runs earlier in the frame.
     private static final long HUD_FALLBACK_MILLIS = 250L;
     private static final long RENDERED_ENTRY_TTL_MILLIS = 1_000L;
     private static final RenderStateDataKey<VoiceCaptionRenderData> RENDER_DATA_KEY =
@@ -185,42 +186,117 @@ public final class VoiceCaptionRenderer {
         return renderedAt != null && now >= renderedAt && now - renderedAt <= HUD_FALLBACK_MILLIS;
     }
 
+    public static boolean shouldRenderInHud(VoiceCaption caption, ChatglotConfig config, long now) {
+        if (!isAboveHead(config) || caption.entityId() == null) {
+            return true;
+        }
+        long age = now - caption.createdAtMillis();
+        return age >= HUD_FALLBACK_MILLIS && !wasRenderedRecently(caption.entityId(), now);
+    }
+
     private static List<CaptionLine> layout(Font font, VoiceCaptionRenderData data, long now) {
         List<CaptionLine> lines = new ArrayList<>(MAX_LINES);
-        for (VoiceCaption caption : data.captions()) {
-            if (!isActive(caption, now, data.durationMillis())) {
-                continue;
-            }
-            int alpha = alpha(caption, now, data.durationMillis());
-            if (alpha == 0) {
-                continue;
-            }
-            boolean translated = caption.translatedText() != null && !caption.translatedText().isBlank();
-            boolean pending = caption.state() == VoiceCaption.State.TRANSLATING;
-            String primary = pending || !translated ? caption.originalText() : caption.translatedText();
-            addWrapped(font, lines, primary, pending, alpha);
+        VoiceCaption caption = data.captions().stream()
+            .filter(value -> isActive(value, now, data.durationMillis()))
+            .findFirst()
+            .orElse(null);
+        if (caption == null) {
+            return lines;
+        }
 
-            if (data.showOriginal() && !pending && translated
-                && !caption.originalText().equals(caption.translatedText())) {
-                addWrapped(font, lines, caption.originalText(), true, alpha);
-            }
-            if (lines.size() >= MAX_LINES) {
-                break;
-            }
+        int alpha = alpha(caption, now, data.durationMillis());
+        boolean translated = caption.translatedText() != null && !caption.translatedText().isBlank();
+        boolean pending = caption.state() == VoiceCaption.State.TRANSLATING;
+        String primary = pending || !translated ? caption.originalText() : caption.translatedText();
+        int primaryRows = addWrapped(font, lines, primary, pending, alpha, MAX_LINES);
+        if (primaryRows < MAX_LINES && data.showOriginal() && !pending && translated
+            && !caption.originalText().equals(caption.translatedText())) {
+            addWrapped(font, lines, caption.originalText(), true, alpha, MAX_LINES - primaryRows);
         }
         return lines;
     }
 
-    private static void addWrapped(Font font, List<CaptionLine> lines, String text, boolean dimmed, int alpha) {
-        if (text == null || text.isBlank() || lines.size() >= MAX_LINES) {
-            return;
+    private static int addWrapped(
+        Font font,
+        List<CaptionLine> lines,
+        String text,
+        boolean dimmed,
+        int alpha,
+        int rowLimit
+    ) {
+        if (text == null || text.isBlank() || rowLimit <= 0) {
+            return 0;
         }
-        for (FormattedCharSequence line : font.split(Component.literal(text), MAX_LINE_WIDTH)) {
-            lines.add(new CaptionLine(line, dimmed, alpha));
-            if (lines.size() >= MAX_LINES) {
-                return;
+        List<String> wrapped = wrapText(font, text);
+        int rowCount = Math.min(wrapped.size(), rowLimit);
+        for (int index = 0; index < rowCount; index++) {
+            String line = wrapped.get(index);
+            if (index == rowLimit - 1 && wrapped.size() > rowLimit) {
+                line = appendEllipsis(font, line);
+            }
+            FormattedCharSequence formatted = Component.literal(line).getVisualOrderText();
+            lines.add(new CaptionLine(formatted, dimmed, alpha));
+        }
+        return rowCount;
+    }
+
+    private static List<String> wrapText(Font font, String text) {
+        List<String> lines = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (int offset = 0; offset < text.length();) {
+            int codePoint = text.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            if (Character.isWhitespace(codePoint)) {
+                if (!line.isEmpty() && line.charAt(line.length() - 1) != ' ') {
+                    line.append(' ');
+                }
+                continue;
+            }
+
+            String character = new String(Character.toChars(codePoint));
+            boolean punctuation = isPunctuation(codePoint);
+            if (line.isEmpty() || font.width(line.toString() + character) <= MAX_LINE_WIDTH || punctuation) {
+                line.append(character);
+            } else {
+                addLine(lines, line);
+                line.append(character);
             }
         }
+        addLine(lines, line);
+        return lines;
+    }
+
+    private static boolean isPunctuation(int codePoint) {
+        return switch (Character.getType(codePoint)) {
+            case Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION,
+                Character.START_PUNCTUATION, Character.END_PUNCTUATION,
+                Character.OTHER_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION,
+                Character.FINAL_QUOTE_PUNCTUATION -> true;
+            default -> false;
+        };
+    }
+
+    private static void addLine(List<String> lines, StringBuilder line) {
+        String value = line.toString().stripTrailing();
+        if (!value.isBlank()) {
+            if (value.codePoints().allMatch(VoiceCaptionRenderer::isPunctuation)) {
+                if (!lines.isEmpty()) {
+                    lines.set(lines.size() - 1, lines.getLast() + value);
+                }
+            } else {
+                lines.add(value);
+            }
+        }
+        line.setLength(0);
+    }
+
+    private static String appendEllipsis(Font font, String line) {
+        String truncated = line.stripTrailing();
+        while (!truncated.isEmpty() && font.width(truncated + "…") > MAX_LINE_WIDTH) {
+            int lastCodePoint = truncated.codePointBefore(truncated.length());
+            truncated = truncated.substring(0, truncated.length() - Character.charCount(lastCodePoint));
+        }
+        return truncated + "…";
     }
 
     private static int colorWithAlpha(int color, int alpha) {

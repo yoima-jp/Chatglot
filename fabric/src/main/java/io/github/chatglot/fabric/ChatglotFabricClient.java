@@ -27,6 +27,7 @@ public final class ChatglotFabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         FabricLoader loader = FabricLoader.getInstance();
         ChatglotRuntime.initialize(loader.getConfigDir(), loader.getGameDir());
+        ChatglotRuntime.get().setSimpleVoiceChatAvailable(loader.isModLoaded("voicechat"));
         applyMinecraftLanguageDefaultIfNeeded();
         applyLocalBackendPolicyOnStartup();
 

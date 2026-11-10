@@ -44,6 +44,7 @@ public final class ChatglotRuntime {
     private final GeminiModelCatalogService geminiModelCatalogService;
     private final AnthropicModelCatalogService anthropicModelCatalogService;
     private final VoiceCaptionService voiceCaptionService;
+    private boolean simpleVoiceChatAvailable;
 
     private ChatglotRuntime(Path configDir, Path gameDir) {
         this.configDir = configDir;
@@ -161,5 +162,13 @@ public final class ChatglotRuntime {
 
     public VoiceCaptionService voiceCaptionService() {
         return voiceCaptionService;
+    }
+
+    public void setSimpleVoiceChatAvailable(boolean available) {
+        simpleVoiceChatAvailable = available;
+    }
+
+    public boolean isSimpleVoiceChatAvailable() {
+        return simpleVoiceChatAvailable;
     }
 }

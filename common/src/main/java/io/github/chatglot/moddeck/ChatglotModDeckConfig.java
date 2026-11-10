@@ -2,6 +2,7 @@ package io.github.chatglot.moddeck;
 
 import com.yoima.moddeck.api.ConfigDefinition;
 import com.yoima.moddeck.api.ConfigRegistry;
+import com.yoima.moddeck.api.ConfigRequirement;
 import com.yoima.moddeck.api.ConfigScreenApi;
 import com.yoima.moddeck.api.ConfigText;
 import com.yoima.moddeck.api.option.*;
@@ -53,6 +54,12 @@ import java.util.function.Consumer;
  */
 public final class ChatglotModDeckConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(ChatglotModDeckConfig.class);
+
+    private static final List<String> VOICE_SPEECH_LANGUAGES = List.of(
+        "auto", "en", "ja", "zh", "ko", "yue", "es", "fr", "de", "pt", "ru", "it",
+        "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi"
+    );
+    private static final List<String> SENSE_VOICE_SPEECH_LANGUAGES = List.of("auto", "zh", "en", "ja", "ko", "yue");
 
     private static final String DEEPL_API_KEYS_URL = "https://www.deepl.com/ja/your-account/keys";
     private static final String GOOGLE_TRANSLATE_API_KEYS_URL = "https://console.cloud.google.com/apis/credentials";
@@ -591,8 +598,16 @@ function jsonResponse(data) {
             stringCodec(),
             ChatglotModDeckConfig::voiceModelOptionLabel
         );
-        StringOption voiceSpeechLanguage = stringOption(
-            "voice_speech_language", "chatglot.config.voice.speech_language", config.voiceSpeechLanguage, 32
+        List<String> selectableVoiceSpeechLanguages = collectVoiceSpeechLanguages(
+            config.voiceLocalModelId, config.voiceSpeechLanguage
+        );
+        SelectorOption<String> voiceSpeechLanguage = selectorOption(
+            "voice_speech_language",
+            "chatglot.config.voice.speech_language",
+            selectableVoiceSpeechLanguages.contains(config.voiceSpeechLanguage) ? config.voiceSpeechLanguage : "auto",
+            selectableVoiceSpeechLanguages,
+            stringCodec(),
+            ChatglotModDeckConfig::voiceSpeechLanguageOptionLabel
         );
         StringOption voiceApiBaseUrl = stringOption(
             "voice_api_base_url", "chatglot.config.voice.api_base_url", config.voiceApiBaseUrl, 512
@@ -628,12 +643,10 @@ function jsonResponse(data) {
         voiceCaptionsEnabled.onChanged(value -> {
             config.voiceCaptionsEnabled = value;
             configureVoiceCaptions(runtime, config);
-            refreshVoiceModelStatusScreen();
         });
         voiceRecognitionProvider.onChanged(value -> {
             config.voiceRecognitionProvider = value;
             configureVoiceCaptions(runtime, config);
-            refreshVoiceModelStatusScreen();
         });
         voiceLocalModelId.onChanged(value -> {
             config.voiceLocalModelId = value;
@@ -641,7 +654,7 @@ function jsonResponse(data) {
             refreshVoiceModelStatusScreen();
         });
 
-        return ConfigDefinition.builder(ChatglotConstants.MOD_ID)
+        ConfigDefinition.Builder definition = ConfigDefinition.builder(ChatglotConstants.MOD_ID)
             // The Mod Deck context already communicates that this is a settings screen. Keep the
             // header to the product name and omit a description that would repeat nearby UI.
             .title("Chatglot")
@@ -670,36 +683,19 @@ function jsonResponse(data) {
                 ConfigText.empty(),
                 ConfigText.translatable("chatglot.config.translation_cache_clear"),
                 () -> clearTranslationCache(runtime)
-            )
-            .categoryKey(CAT_VOICE_CAPTIONS, "chatglot.config.category.voice")
-            .descriptionEntry("voice_privacy_audio_local", ConfigText.translatable("chatglot.config.voice.privacy.audio_local"))
-            .descriptionEntry("voice_privacy_audio_remote", ConfigText.translatable("chatglot.config.voice.privacy.audio_remote"))
-            .descriptionEntry("voice_privacy_transcripts", ConfigText.translatable("chatglot.config.voice.privacy.transcripts"))
-            .descriptionEntry("voice_privacy_cache", ConfigText.translatable("chatglot.config.voice.privacy.cache"))
-            .addOption(voiceCaptionsEnabled)
-            .addOption(voiceRecognitionProvider)
-            .addOption(voiceLocalModelId)
-            .descriptionEntry("voice_local_model_status", voiceModelStatusText(runtime, config))
-            .descriptionEntry("voice_local_model_hint",
-                "local".equals(config.voiceRecognitionProvider)
-                    && (config.voiceLocalModelId.isBlank() || !runtime.voiceCaptionService().isLocalSpeechModelInstalled(config.voiceLocalModelId))
-                    ? ConfigText.translatable("chatglot.config.voice.local_model.hint")
-                    : ConfigText.empty())
-            .buttonOption("voice_local_model_download", voiceModelDownloadButtonName(runtime, config),
-                ConfigText.empty(), voiceModelDownloadButtonName(runtime, config),
-                () -> downloadVoiceModel(runtime, config, currentScreen()))
-            .buttonOption("voice_local_model_delete", ConfigText.translatable("chatglot.config.voice.local_model.delete"),
-                ConfigText.empty(), ConfigText.translatable("chatglot.config.voice.local_model.delete"),
-                () -> deleteVoiceModel(runtime, config, currentScreen()))
-            .addOption(voiceSpeechLanguage)
-            .addOption(voiceApiBaseUrl)
-            .addOption(voiceApiKey)
-            .addOption(voiceApiModel)
-            .addOption(voiceGeminiModel)
-            .addOption(voiceCaptionDisplay)
-            .addOption(voiceCaptionDuration)
-            .addOption(voiceShowOriginal)
-            .addOption(voiceTranslate)
+            );
+
+        // Without Simple Voice Chat, Chatglot cannot receive player audio; showing these settings would only confuse users.
+        // Omitting this category leaves any saved voice-caption values untouched.
+        if (runtime.isSimpleVoiceChatAvailable()) {
+            appendVoiceCaptionCategory(
+                definition, runtime, config, voiceCaptionsEnabled, voiceRecognitionProvider, voiceLocalModelId,
+                voiceSpeechLanguage, voiceApiBaseUrl, voiceApiKey, voiceApiModel, voiceGeminiModel,
+                voiceCaptionDisplay, voiceCaptionDuration, voiceShowOriginal, voiceTranslate
+            );
+        }
+
+        return definition
             .categoryKey(CAT_GAS, "chatglot.config.category.provider.gas")
             .addOption(gasUrl)
             .buttonOption("gas_copy_script", ConfigText.translatable("chatglot.config.gas_copy_script"),
@@ -802,6 +798,116 @@ function jsonResponse(data) {
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.support.report_issue"),
                 () -> openExternalUrl(GITHUB_ISSUES_URL))
             .build();
+    }
+
+    private static void appendVoiceCaptionCategory(
+        ConfigDefinition.Builder definition,
+        ChatglotRuntime runtime,
+        ChatglotConfig config,
+        BooleanOption voiceCaptionsEnabled,
+        SelectorOption<String> voiceRecognitionProvider,
+        SelectorOption<String> voiceLocalModelId,
+        SelectorOption<String> voiceSpeechLanguage,
+        StringOption voiceApiBaseUrl,
+        StringOption voiceApiKey,
+        StringOption voiceApiModel,
+        StringOption voiceGeminiModel,
+        SelectorOption<String> voiceCaptionDisplay,
+        IntegerOption voiceCaptionDuration,
+        BooleanOption voiceShowOriginal,
+        BooleanOption voiceTranslate
+    ) {
+        ConfigRequirement voiceEnabled = ConfigRequirement.isTrue(voiceCaptionsEnabled);
+        ConfigRequirement localProvider = ConfigRequirement.isValue(voiceRecognitionProvider, "local");
+        ConfigRequirement openAiProvider = ConfigRequirement.isValue(voiceRecognitionProvider, "openai_compatible");
+        ConfigRequirement geminiProvider = ConfigRequirement.isValue(voiceRecognitionProvider, "gemini");
+        ConfigRequirement apiProvider = ConfigRequirement.any(openAiProvider, geminiProvider);
+        ConfigRequirement speechLanguageDisplayed = ConfigRequirement.any(
+            apiProvider,
+            ConfigRequirement.all(
+                localProvider,
+                ConfigRequirement.not(ConfigRequirement.isValue(voiceLocalModelId, "omnilingual-300m"))
+            )
+        );
+        ConfigRequirement modelInstalled = () -> {
+            String modelId = voiceLocalModelId.draftValue();
+            return modelId != null && !modelId.isBlank()
+                && runtime.voiceCaptionService().isLocalSpeechModelInstalled(modelId);
+        };
+        ConfigRequirement modelNotInstalled = () -> {
+            String modelId = voiceLocalModelId.draftValue();
+            return modelId != null && !modelId.isBlank()
+                && !runtime.voiceCaptionService().isLocalSpeechModelInstalled(modelId);
+        };
+
+        voiceRecognitionProvider.enabledWhen(voiceEnabled);
+
+        // Descriptions and buttons are ConfigOptions too, so they can share the same live requirements.
+        // This keeps provider rows reactive without rebuilding the category or moving the scroll position.
+        definition.categoryKey(CAT_VOICE_CAPTIONS, "chatglot.config.category.voice")
+            .addOption(voiceCaptionsEnabled)
+            .addOption(voiceRecognitionProvider)
+            .addOption(new DescriptionOption("voice_privacy_cache", ConfigText.translatable("chatglot.config.voice.privacy.cache"))
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption("voice_privacy_transcripts", ConfigText.translatable("chatglot.config.voice.privacy.transcripts"))
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption("voice_privacy_audio_local", ConfigText.translatable("chatglot.config.voice.privacy.audio_local"))
+                .displayedWhen(localProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption("voice_privacy_audio_remote", ConfigText.translatable("chatglot.config.voice.privacy.audio_remote"))
+                .displayedWhen(apiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceLocalModelId
+                .displayedWhen(localProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption("voice_local_model_hint", voiceModelDetailsText(config.voiceLocalModelId))
+                .displayedWhen(localProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption("voice_local_model_status", voiceModelStatusText(runtime, config))
+                .displayedWhen(localProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new ButtonOption(
+                "voice_local_model_download",
+                ConfigText.empty(),
+                ConfigText.empty(),
+                voiceModelDownloadButtonName(runtime, config),
+                () -> downloadVoiceModel(runtime, config, currentScreen())
+            ).displayedWhen(ConfigRequirement.all(localProvider, modelNotInstalled))
+                .enabledWhen(voiceEnabled))
+            .addOption(new ButtonOption(
+                "voice_local_model_delete",
+                ConfigText.empty(),
+                ConfigText.empty(),
+                ConfigText.translatable("chatglot.config.voice.local_model.delete"),
+                () -> deleteVoiceModel(runtime, config, currentScreen())
+            ).displayedWhen(ConfigRequirement.all(localProvider, modelInstalled))
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceApiBaseUrl
+                .displayedWhen(openAiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceApiKey
+                .displayedWhen(openAiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceApiModel
+                .displayedWhen(openAiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceGeminiModel
+                .displayedWhen(geminiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption(
+                "voice_gemini_key_note",
+                ConfigText.translatable("chatglot.config.voice.gemini_key_note")
+            ).displayedWhen(geminiProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceSpeechLanguage
+                .displayedWhen(speechLanguageDisplayed)
+                .enabledWhen(voiceEnabled))
+            .addOption(voiceCaptionDisplay.enabledWhen(voiceEnabled))
+            .addOption(voiceCaptionDuration.enabledWhen(voiceEnabled))
+            .addOption(voiceTranslate.enabledWhen(voiceEnabled))
+            .addOption(voiceShowOriginal.enabledWhen(ConfigRequirement.all(
+                voiceEnabled, ConfigRequirement.isTrue(voiceTranslate)
+            )));
     }
 
     private static ConfigDefinition buildAdvancedDefinition(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
@@ -1032,13 +1138,47 @@ function jsonResponse(data) {
         }
         LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
         if (model == null) {
-            return ConfigText.translatable("chatglot.config.voice.local_model.none");
+            return ConfigText.literal(modelId);
         }
-        return ConfigText.translatable(
-            "chatglot.config.voice.local_model.option",
-            model.displayName(),
-            ConfigText.translatable("chatglot.config.voice.local_model.hint." + model.id()).component()
-        );
+        String shortName = switch (model.id()) {
+            case "whisper-tiny" -> "Whisper Tiny";
+            case "whisper-base" -> "Whisper Base";
+            case "whisper-small" -> "Whisper Small";
+            case "sense-voice-small" -> "SenseVoice Small";
+            case "omnilingual-300m" -> "Omnilingual 300M";
+            default -> model.displayName().replaceFirst("\\s*\\([^)]*\\)$", "");
+        };
+        return ConfigText.literal(shortName);
+    }
+
+    private static ConfigText voiceSpeechLanguageOptionLabel(String languageCode) {
+        if (VOICE_SPEECH_LANGUAGES.contains(languageCode)) {
+            return ConfigText.translatable("chatglot.config.voice.speech_language." + languageCode);
+        }
+        return ConfigText.literal(languageCode);
+    }
+
+    private static List<String> collectVoiceSpeechLanguages(String modelId, String configuredLanguage) {
+        List<String> languages = new ArrayList<>("sense-voice-small".equals(modelId)
+            ? SENSE_VOICE_SPEECH_LANGUAGES
+            : VOICE_SPEECH_LANGUAGES);
+        if (configuredLanguage != null
+            && configuredLanguage.matches("[a-z]{2,3}([-_][a-zA-Z0-9]{2,8})?")
+            && !languages.contains(configuredLanguage)) {
+            // Preserve sanitizer-valid legacy values in the selector rather than replacing them with auto.
+            languages.add(configuredLanguage);
+        }
+        return languages;
+    }
+
+    private static ConfigText voiceModelDetailsText(String modelId) {
+        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+        if (model == null) {
+            return ConfigText.translatable("chatglot.config.voice.local_model.hint");
+        }
+        String hint = Component.translatable("chatglot.config.voice.local_model.hint." + model.id()).getString();
+        String languages = Component.translatable("chatglot.config.voice.local_model.languages." + model.id()).getString();
+        return ConfigText.literal(hint + " · " + languages);
     }
 
     private static ConfigText voiceModelStatusText(ChatglotRuntime runtime, ChatglotConfig config) {
@@ -1046,7 +1186,16 @@ function jsonResponse(data) {
         var status = runtime.voiceCaptionService().localSpeechModelStatus(modelId);
         Component message = switch (status.state()) {
             case NOT_SELECTED -> Component.translatable("chatglot.config.voice.local_model.status.not_selected");
-            case NOT_INSTALLED -> Component.translatable("chatglot.config.voice.local_model.status.not_installed");
+            case NOT_INSTALLED -> {
+                LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
+                if (model == null) {
+                    yield Component.translatable("chatglot.config.voice.local_model.status.not_installed_unknown");
+                }
+                yield Component.translatable(
+                    "chatglot.config.voice.local_model.status.not_installed",
+                    formatVoiceModelSize(model.approximateDownloadBytes())
+                );
+            }
             case DOWNLOADING -> Component.translatable(
                 "chatglot.config.voice.local_model.status.downloading", status.progressPercent()
             );
@@ -1068,16 +1217,9 @@ function jsonResponse(data) {
         }
         var status = runtime.voiceCaptionService().localSpeechModelStatus(modelId);
         if (status.state() == VoiceCaptionService.LocalModelState.DOWNLOADING) {
-            return ConfigText.translatable("chatglot.config.voice.local_model.downloading");
+            return ConfigText.translatable("chatglot.config.voice.local_model.cancel");
         }
-        LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
-        if (model == null) {
-            return ConfigText.translatable("chatglot.config.voice.local_model.download");
-        }
-        return ConfigText.literal(Component.translatable(
-            "chatglot.config.voice.local_model.download_size",
-            formatVoiceModelSize(model.approximateDownloadBytes())
-        ).getString());
+        return ConfigText.translatable("chatglot.config.voice.local_model.download");
     }
 
     private static String formatVoiceModelSize(long bytes) {

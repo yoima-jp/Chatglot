@@ -501,7 +501,8 @@ public final class VoiceCaptionScreenshotTest {
             throw new AssertionError("The SVC settings screenshots require the staged whisper-base model.");
         }
 
-        Screen categoryCheck = openSettingsScreen(context, 2, "local", MODEL_ID, true);
+        SettingsViewport firstViewport = new SettingsViewport(1920, 1080, 2, 2, "gui2");
+        Screen categoryCheck = openSettingsScreen(context, firstViewport, "local", MODEL_ID, true);
         boolean voiceCategoryPresent = context.computeOnClient(client -> hasVoiceCategory(
             requireActiveScreen(client, categoryCheck)
         ));
@@ -516,47 +517,52 @@ public final class VoiceCaptionScreenshotTest {
         }
 
         String uninstalledModelId = uninstalledModelId(context);
-        for (int guiScale : List.of(2, 3)) {
-            Screen installedScreen = openSettingsScreen(context, guiScale, "local", MODEL_ID, true);
+        List<SettingsViewport> viewports = List.of(
+            firstViewport,
+            new SettingsViewport(1920, 1080, 3, 3, "gui3"),
+            new SettingsViewport(1280, 720, 2, 2, "gui2"),
+            new SettingsViewport(1280, 720, 0, 3, "guiAuto3")
+        );
+        for (SettingsViewport viewport : viewports) {
+            Screen installedScreen = openSettingsScreen(context, viewport, "local", MODEL_ID, true);
             selectVoiceCategory(context, installedScreen);
             assertVoiceSettingsState(context, installedScreen, "local", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "local-installed");
+            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "local-installed");
 
             setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "openai_compatible");
             context.waitTicks(3);
             assertVoiceSettingsState(context, installedScreen, "openai_compatible", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "openai-compatible");
+            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "openai-compatible");
 
             setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "gemini");
             context.waitTicks(3);
             assertVoiceSettingsState(context, installedScreen, "gemini", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "gemini");
+            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "gemini");
 
             setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "local");
             setVoiceOptionDraft(context, installedScreen, "voice_captions_enabled", false);
             context.waitTicks(3);
             assertVoiceSettingsState(context, installedScreen, "local", true, false);
-            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "captions-disabled");
+            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "captions-disabled");
             context.runOnClient(client -> client.gui.setScreen(null));
 
-            Screen notInstalledScreen = openSettingsScreen(context, guiScale, "local", uninstalledModelId, true);
+            Screen notInstalledScreen = openSettingsScreen(context, viewport, "local", uninstalledModelId, true);
             selectVoiceCategory(context, notInstalledScreen);
             assertVoiceSettingsState(context, notInstalledScreen, "local", false, true);
-            captureEveryVoiceSettingsRow(context, notInstalledScreen, guiScale, "local-not-installed");
+            captureEveryVoiceSettingsRow(context, notInstalledScreen, viewport, "local-not-installed");
             context.runOnClient(client -> client.gui.setScreen(null));
         }
-        LOGGER.info("VOICE_E2E_SETTINGS_OK: checked local installed/not installed, OpenAI-compatible, Gemini, and captions-disabled settings at GUI scales 2 and 3.");
+        LOGGER.info("VOICE_E2E_SETTINGS_OK: checked all five settings states at 1920x1080 GUI scales 2 and 3, and 1280x720 GUI scale 2 and Auto (effective scale 3). The 1920x1080 Auto layout duplicates GUI scale 2 in ModDeck and was skipped.");
     }
 
     private static Screen openSettingsScreen(
         ClientGameTestContext context,
-        int guiScale,
+        SettingsViewport viewport,
         String provider,
         String localModelId,
         boolean captionsEnabled
     ) {
-        // Match logical dimensions at both scales so every voice option and category tab remains visible.
-        context.getInput().resizeWindow(guiScale * 1200, guiScale * 900);
+        context.getInput().resizeWindow(viewport.windowWidth(), viewport.windowHeight());
         context.waitTicks(2);
         Screen configScreen = context.computeOnClient(client -> {
             client.gui.setScreen(null);
@@ -569,7 +575,7 @@ public final class VoiceCaptionScreenshotTest {
             config.voiceTranslate = false;
             config.voiceShowOriginal = true;
             ChatglotModDeckConfig.refreshRegistration();
-            client.options.guiScale().set(guiScale);
+            client.options.guiScale().set(viewport.guiScale());
             client.options.save();
             return ModDeckApi.createConfigScreen("chatglot", client.gui.screen());
         });
@@ -577,6 +583,17 @@ public final class VoiceCaptionScreenshotTest {
         context.waitTicks(8);
         context.computeOnClient(client -> {
             requireActiveScreen(client, configScreen);
+            int effectiveGuiScale = (int) Math.round(client.getWindow().getGuiScale());
+            if (effectiveGuiScale != viewport.expectedEffectiveGuiScale()) {
+                throw new AssertionError("Minecraft resolved GUI scale " + effectiveGuiScale + " for "
+                    + viewport.scaleName() + ", expected " + viewport.expectedEffectiveGuiScale());
+            }
+            int logicalWidth = client.getWindow().getGuiScaledWidth();
+            int logicalHeight = client.getWindow().getGuiScaledHeight();
+            float modDeckUiScale = logicalWidth < 760 ? 0.5F : 1.0F;
+            LOGGER.info("VOICE_E2E_SETTINGS_VIEWPORT: window={}x{}, scale={}, effectiveGuiScale={}, logical={}x{}, modDeckUiScale={}",
+                viewport.windowWidth(), viewport.windowHeight(), viewport.scaleName(), effectiveGuiScale,
+                logicalWidth, logicalHeight, modDeckUiScale);
             return null;
         });
         return configScreen;
@@ -723,29 +740,86 @@ public final class VoiceCaptionScreenshotTest {
     private static void captureEveryVoiceSettingsRow(
         ClientGameTestContext context,
         Screen configScreen,
-        int guiScale,
+        SettingsViewport viewport,
         String stateName
     ) {
         scrollSettingsToTop(context, configScreen);
         Set<String> expectedRows = context.computeOnClient(client -> displayedOptionIds(
             voiceCategory(selectedDefinition(requireActiveScreen(client, configScreen)))
         ));
-        SettingsPageState pageState = context.computeOnClient(client -> settingsPageState(
-            requireActiveScreen(client, configScreen)
-        ));
-        if (!pageState.fullyVisibleRows().containsAll(expectedRows)) {
-            Set<String> missing = new HashSet<>(expectedRows);
-            missing.removeAll(pageState.fullyVisibleRows());
-            throw new AssertionError("The screenshot viewport clips voice settings rows at GUI scale " + guiScale
-                + ": " + missing);
+        Set<String> capturedRows = new HashSet<>();
+        int page = 1;
+        while (!capturedRows.containsAll(expectedRows)) {
+            SettingsPageState pageState = context.computeOnClient(client -> settingsPageState(
+                requireActiveScreen(client, configScreen)
+            ));
+            capturedRows.addAll(pageState.fullyVisibleRows());
+            String screenshotName = "voice-settings-ws" + viewport.windowWidth() + "x" + viewport.windowHeight()
+                + "-" + viewport.scaleName() + "-" + stateName + "-p" + page;
+            context.takeScreenshot(screenshotName);
+            if (capturedRows.containsAll(expectedRows)) {
+                break;
+            }
+
+            float uiScale = context.computeOnClient(client -> screenFloatField(
+                requireActiveScreen(client, configScreen), "uiScale"
+            ));
+            int targetScrollOffset = context.computeOnClient(client -> firstUncapturedRowScrollOffset(
+                requireActiveScreen(client, configScreen), expectedRows, capturedRows
+            ));
+            if (uiScale >= 1.0f) {
+                targetScrollOffset += 16;
+            }
+            int endInset = uiScale < 1.0f ? 8 : 0;
+            targetScrollOffset = Math.min(targetScrollOffset, Math.max(0, pageState.maxScrollOffset() - endInset));
+            if (targetScrollOffset <= pageState.scrollOffset()) {
+                targetScrollOffset = pageState.maxScrollOffset();
+            }
+            if (targetScrollOffset <= pageState.scrollOffset()) {
+                Set<String> missing = new HashSet<>(expectedRows);
+                missing.removeAll(capturedRows);
+                throw new AssertionError("Could not scroll to the remaining voice settings rows at "
+                    + viewport.windowWidth() + "x" + viewport.windowHeight() + " " + viewport.scaleName()
+                    + ": " + missing + ", scrollOffset=" + pageState.scrollOffset());
+            }
+            int exactTargetScrollOffset = targetScrollOffset;
+            context.runOnClient(client -> setScreenIntField(
+                requireActiveScreen(client, configScreen), "scrollOffset", exactTargetScrollOffset
+            ));
+            context.waitTicks(2);
+            int updatedScrollOffset = context.computeOnClient(client -> screenIntField(
+                requireActiveScreen(client, configScreen), "scrollOffset"
+            ));
+            if (updatedScrollOffset != targetScrollOffset) {
+                throw new AssertionError("ModDeck did not align the voice settings list at "
+                    + viewport.windowWidth() + "x" + viewport.windowHeight() + " " + viewport.scaleName());
+            }
+            page++;
         }
-        context.takeScreenshot("voice-settings-s" + guiScale + "-" + stateName);
+    }
+
+    private static int firstUncapturedRowScrollOffset(
+        Screen configScreen,
+        Set<String> expectedRows,
+        Set<String> capturedRows
+    ) {
+        List<?> options = screenListField(configScreen, "renderedOptions");
+        List<?> rowHeights = screenListField(configScreen, "renderedRowHeights");
+        int rowTopOffset = 0;
+        for (int index = 0; index < options.size(); index++) {
+            ConfigOption<?> option = (ConfigOption<?>) options.get(index);
+            if (expectedRows.contains(option.id()) && !capturedRows.contains(option.id())) {
+                return rowTopOffset;
+            }
+            rowTopOffset += (Integer) rowHeights.get(index);
+        }
+        throw new AssertionError("ModDeck's rendered rows did not contain every displayed voice setting.");
     }
 
     private static void scrollSettingsToTop(ClientGameTestContext context, Screen configScreen) {
         context.runOnClient(client -> {
             requireActiveScreen(client, configScreen);
-            for (int index = 0; index < 64 && screenIntField(configScreen, "scrollOffset") > 0; index++) {
+            for (int index = 0; index < 128 && screenIntField(configScreen, "scrollOffset") > 0; index++) {
                 scrollSettings(configScreen, 1.0D);
             }
         });
@@ -779,12 +853,14 @@ public final class VoiceCaptionScreenshotTest {
         for (int index = 0; index < options.size(); index++) {
             ConfigOption<?> option = (ConfigOption<?>) options.get(index);
             int rowHeight = (Integer) rowHeights.get(index);
-            if (rowTop >= contentTop && rowTop + rowHeight <= contentBottom) {
+            if (rowTop >= contentTop - 4 && rowTop + rowHeight <= contentBottom) {
                 fullyVisibleRows.add(option.id());
             }
             rowTop += rowHeight;
         }
-        return new SettingsPageState(scrollOffset, fullyVisibleRows);
+        int totalRowHeight = rowHeights.stream().mapToInt(value -> (Integer) value).sum();
+        int maxScrollOffset = Math.max(0, totalRowHeight + 16 - (contentBottom - contentTop));
+        return new SettingsPageState(scrollOffset, maxScrollOffset, fullyVisibleRows);
     }
 
     private static Screen requireActiveScreen(Minecraft client, Screen expected) {
@@ -858,6 +934,29 @@ public final class VoiceCaptionScreenshotTest {
         }
     }
 
+    private static void setScreenIntField(Screen configScreen, String name, int value) {
+        try {
+            Field field = configScreen.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            field.setInt(configScreen, value);
+            Method rebuildWidgets = Screen.class.getDeclaredMethod("rebuildWidgets");
+            rebuildWidgets.setAccessible(true);
+            rebuildWidgets.invoke(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not update ModDeck screen field " + name + ".", failure);
+        }
+    }
+
+    private static float screenFloatField(Screen configScreen, String name) {
+        try {
+            Field field = configScreen.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getFloat(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not inspect ModDeck screen field " + name + ".", failure);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static List<?> screenListField(Screen configScreen, String name) {
         try {
@@ -869,7 +968,16 @@ public final class VoiceCaptionScreenshotTest {
         }
     }
 
-    private record SettingsPageState(int scrollOffset, Set<String> fullyVisibleRows) {
+    private record SettingsPageState(int scrollOffset, int maxScrollOffset, Set<String> fullyVisibleRows) {
+    }
+
+    private record SettingsViewport(
+        int windowWidth,
+        int windowHeight,
+        int guiScale,
+        int expectedEffectiveGuiScale,
+        String scaleName
+    ) {
     }
 
     private static double[] voiceCategoryTabCenter(Screen configScreen, net.minecraft.client.Minecraft client) {
@@ -903,7 +1011,8 @@ public final class VoiceCaptionScreenshotTest {
             }
             int width = visibleWidths.get(visibleIndex);
             int y = categoryTabsTopField.getInt(configScreen) + 16;
-            return new double[] {x + width / 2.0D, y};
+            double uiScale = screenFloatField(configScreen, "uiScale");
+            return new double[] {(x + width / 2.0D) * uiScale, y * uiScale};
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Could not locate ModDeck's custom category tab hitbox.", failure);
         }

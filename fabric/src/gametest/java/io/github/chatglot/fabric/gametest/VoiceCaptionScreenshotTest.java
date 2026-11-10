@@ -2,7 +2,10 @@ package io.github.chatglot.fabric.gametest;
 
 import com.mojang.authlib.GameProfile;
 import com.yoima.moddeck.api.ModDeckApi;
+import com.yoima.moddeck.api.ConfigCategory;
 import com.yoima.moddeck.api.ConfigDefinition;
+import com.yoima.moddeck.api.OptionPresentation;
+import com.yoima.moddeck.api.option.ConfigOption;
 import io.github.chatglot.ChatglotRuntime;
 import io.github.chatglot.config.ChatglotConfig;
 import io.github.chatglot.moddeck.ChatglotModDeckConfig;
@@ -19,12 +22,16 @@ import java.nio.file.StandardCopyOption;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
@@ -71,7 +78,11 @@ public final class VoiceCaptionScreenshotTest {
         }
 
         createRenderingScreenshots(context);
-        createSettingsScreenshot(context);
+        createSettingsScreenshot(context, svcLoaded, modelInstalled);
+        if (svcLoaded) {
+            // Let Simple Voice Chat's connection workers settle before the test closes the integrated server.
+            context.waitTicks(20);
+        }
     }
 
     private static boolean installModelFromSystemProperty() {
@@ -481,42 +492,384 @@ public final class VoiceCaptionScreenshotTest {
         context.runOnClient(client -> ChatglotRuntime.get().configManager().get().voiceCaptionDisplay = display);
     }
 
-    private static void createSettingsScreenshot(ClientGameTestContext context) {
+    private static void createSettingsScreenshot(
+        ClientGameTestContext context,
+        boolean svcLoaded,
+        boolean modelInstalled
+    ) {
+        if (svcLoaded && !modelInstalled) {
+            throw new AssertionError("The SVC settings screenshots require the staged whisper-base model.");
+        }
+
+        Screen categoryCheck = openSettingsScreen(context, 2, "local", MODEL_ID, true);
+        boolean voiceCategoryPresent = context.computeOnClient(client -> hasVoiceCategory(
+            requireActiveScreen(client, categoryCheck)
+        ));
+        if (voiceCategoryPresent != svcLoaded) {
+            throw new AssertionError("Voice category presence did not match Simple Voice Chat availability: svcLoaded="
+                + svcLoaded + ", voiceCategoryPresent=" + voiceCategoryPresent);
+        }
+        if (!svcLoaded) {
+            LOGGER.info("VOICE_E2E_SETTINGS_SKIP: voice category is absent without Simple Voice Chat; no settings screenshots taken.");
+            context.runOnClient(client -> client.gui.setScreen(null));
+            return;
+        }
+
+        String uninstalledModelId = uninstalledModelId(context);
+        for (int guiScale : List.of(2, 3)) {
+            Screen installedScreen = openSettingsScreen(context, guiScale, "local", MODEL_ID, true);
+            selectVoiceCategory(context, installedScreen);
+            assertVoiceSettingsState(context, installedScreen, "local", true, true);
+            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "local-installed");
+
+            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "openai_compatible");
+            context.waitTicks(3);
+            assertVoiceSettingsState(context, installedScreen, "openai_compatible", true, true);
+            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "openai-compatible");
+
+            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "gemini");
+            context.waitTicks(3);
+            assertVoiceSettingsState(context, installedScreen, "gemini", true, true);
+            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "gemini");
+
+            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "local");
+            setVoiceOptionDraft(context, installedScreen, "voice_captions_enabled", false);
+            context.waitTicks(3);
+            assertVoiceSettingsState(context, installedScreen, "local", true, false);
+            captureEveryVoiceSettingsRow(context, installedScreen, guiScale, "captions-disabled");
+            context.runOnClient(client -> client.gui.setScreen(null));
+
+            Screen notInstalledScreen = openSettingsScreen(context, guiScale, "local", uninstalledModelId, true);
+            selectVoiceCategory(context, notInstalledScreen);
+            assertVoiceSettingsState(context, notInstalledScreen, "local", false, true);
+            captureEveryVoiceSettingsRow(context, notInstalledScreen, guiScale, "local-not-installed");
+            context.runOnClient(client -> client.gui.setScreen(null));
+        }
+        LOGGER.info("VOICE_E2E_SETTINGS_OK: checked local installed/not installed, OpenAI-compatible, Gemini, and captions-disabled settings at GUI scales 2 and 3.");
+    }
+
+    private static Screen openSettingsScreen(
+        ClientGameTestContext context,
+        int guiScale,
+        String provider,
+        String localModelId,
+        boolean captionsEnabled
+    ) {
+        // Match logical dimensions at both scales so every voice option and category tab remains visible.
+        context.getInput().resizeWindow(guiScale * 1200, guiScale * 900);
+        context.waitTicks(2);
         Screen configScreen = context.computeOnClient(client -> {
+            client.gui.setScreen(null);
+            ChatglotRuntime runtime = ChatglotRuntime.get();
+            ChatglotConfig config = runtime.configManager().get();
+            config.enabled = true;
+            config.voiceCaptionsEnabled = captionsEnabled;
+            config.voiceRecognitionProvider = provider;
+            config.voiceLocalModelId = localModelId;
+            config.voiceTranslate = false;
+            config.voiceShowOriginal = true;
             ChatglotModDeckConfig.refreshRegistration();
-            ChatglotRuntime.get().configManager().get().voiceLocalModelId = MODEL_ID;
-            client.options.guiScale().set(1);
+            client.options.guiScale().set(guiScale);
             client.options.save();
             return ModDeckApi.createConfigScreen("chatglot", client.gui.screen());
         });
         context.runOnClient(client -> client.setScreenAndShow(configScreen));
         context.waitTicks(8);
+        context.computeOnClient(client -> {
+            requireActiveScreen(client, configScreen);
+            return null;
+        });
+        return configScreen;
+    }
 
-        double[] voiceTabCenter = context.computeOnClient(client -> voiceCategoryTabCenter(configScreen, client));
-        context.getInput().setCursorPos(voiceTabCenter[0], voiceTabCenter[1]);
-        context.getInput().pressMouse(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
-        context.waitTicks(10);
+    private static String uninstalledModelId(ClientGameTestContext context) {
+        return context.computeOnClient(client -> LocalSpeechModelCatalog.models().stream()
+            .map(LocalSpeechModelCatalog.Model::id)
+            .filter(modelId -> !MODEL_ID.equals(modelId))
+            .filter(modelId -> !ChatglotRuntime.get().voiceCaptionService().isLocalSpeechModelInstalled(modelId))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("The settings screenshot run needs a catalog model that is not installed.")));
+    }
 
-        String downloadLabel = Component.translatable("chatglot.config.voice.local_model.download").getString();
-        String deleteLabel = Component.translatable("chatglot.config.voice.local_model.delete").getString();
-        context.takeScreenshot("voice-05-settings-privacy");
-        context.runOnClient(client -> configScreen.mouseScrolled(
-            client.getWindow().getGuiScaledWidth() * 0.75D,
-            client.getWindow().getGuiScaledHeight() * 0.65D,
-            0,
-            -10
+    private static boolean hasVoiceCategory(Screen configScreen) {
+        return selectedDefinition(configScreen).categories().stream()
+            .anyMatch(category -> "voice_captions".equals(category.id()));
+    }
+
+    private static void selectVoiceCategory(ClientGameTestContext context, Screen configScreen) {
+        double[] voiceTabCenter = context.computeOnClient(client -> voiceCategoryTabCenter(
+            requireActiveScreen(client, configScreen), client
         ));
-        context.waitTicks(3);
-        List<String> visibleWidgets = context.computeOnClient(client -> Screens.getWidgets(configScreen).stream()
-            .map(widget -> widget.getClass().getSimpleName() + "=" + widget.getMessage().getString())
-            .toList());
-        context.takeScreenshot("voice-06-settings-model-controls");
-        if (visibleWidgets.stream().noneMatch(label -> label.contains(downloadLabel))
-            || visibleWidgets.stream().noneMatch(label -> label.contains(deleteLabel))) {
-            throw new AssertionError("Voice model download/delete controls were not present after opening the voice category: "
-                + visibleWidgets);
+        // ModDeck exposes tab geometry in GUI coordinates; dispatch the click in the same space at every scale.
+        context.runOnClient(client -> requireActiveScreen(client, configScreen).mouseClicked(
+            new MouseButtonEvent(
+                voiceTabCenter[0], voiceTabCenter[1],
+                new MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0)
+            ),
+            false
+        ));
+        context.waitTicks(5);
+        String selectedCategory = context.computeOnClient(client -> activeCategoryId(
+            requireActiveScreen(client, configScreen)
+        ));
+        if (!"voice_captions".equals(selectedCategory)) {
+            throw new AssertionError("Could not select the voice settings category; selected=" + selectedCategory);
         }
-        LOGGER.info("VOICE_E2E_SETTINGS: voice category opened; model download and delete controls are present: {}", visibleWidgets);
+    }
+
+    private static void assertVoiceSettingsState(
+        ClientGameTestContext context,
+        Screen configScreen,
+        String provider,
+        boolean modelInstalled,
+        boolean captionsEnabled
+    ) {
+        context.computeOnClient(client -> {
+            ConfigCategory category = voiceCategory(selectedDefinition(requireActiveScreen(client, configScreen)));
+            Set<String> displayed = displayedOptionIds(category);
+            requireDisplayed(displayed, "voice_captions_enabled", "voice_recognition_provider",
+                "voice_privacy_cache", "voice_privacy_transcripts", "voice_speech_language",
+                "voice_caption_display", "voice_caption_duration", "voice_show_original", "voice_translate");
+
+            List<String> orderedDisplayed = category.options().stream()
+                .filter(ConfigOption::isDisplayed)
+                .map(ConfigOption::id)
+                .toList();
+            int toggleIndex = orderedDisplayed.indexOf("voice_captions_enabled");
+            if (toggleIndex < 0 || toggleIndex > 3) {
+                throw new AssertionError("The voice-caption toggle was pushed too far below the top: " + orderedDisplayed);
+            }
+
+            switch (provider) {
+                case "local" -> {
+                    requireDisplayed(displayed, "voice_local_model_id", "voice_local_model_status", "voice_local_model_hint");
+                    requireNotDisplayed(displayed, "voice_api_base_url", "voice_api_key", "voice_api_model", "voice_gemini_model");
+                    requireDisplayed(displayed, "voice_privacy_audio_local");
+                    requireNotDisplayed(displayed, "voice_privacy_audio_remote");
+                    ConfigOption<?> deleteOption = option(category, "voice_local_model_delete");
+                    if (modelInstalled) {
+                        if (!deleteOption.isDisplayed() || deleteOption.isEnabled() != captionsEnabled) {
+                            throw new AssertionError("The installed local model must expose an enabled delete action.");
+                        }
+                        requireNotDisplayed(displayed, "voice_local_model_download");
+                    } else {
+                        if (deleteOption.isDisplayed() && deleteOption.isEnabled()) {
+                            throw new AssertionError("The delete action must be hidden or disabled when no model is installed.");
+                        }
+                        requireDisplayed(displayed, "voice_local_model_download");
+                        requireNotDisplayed(displayed, "voice_local_model_delete");
+                    }
+                }
+                case "openai_compatible" -> {
+                    requireDisplayed(displayed, "voice_api_base_url", "voice_api_key", "voice_api_model",
+                        "voice_privacy_audio_remote");
+                    requireNotDisplayed(displayed, "voice_local_model_id", "voice_local_model_status",
+                        "voice_local_model_hint", "voice_local_model_download", "voice_local_model_delete",
+                        "voice_gemini_model", "voice_privacy_audio_local");
+                }
+                case "gemini" -> {
+                    requireDisplayed(displayed, "voice_gemini_model", "voice_gemini_key_note", "voice_privacy_audio_remote");
+                    requireNotDisplayed(displayed, "voice_api_base_url", "voice_api_key", "voice_api_model",
+                        "voice_local_model_id", "voice_local_model_status", "voice_local_model_hint",
+                        "voice_local_model_download", "voice_local_model_delete", "voice_privacy_audio_local");
+                    boolean hasGeminiTabNotice = category.options().stream()
+                        .filter(ConfigOption::isDisplayed)
+                        .filter(option -> option.presentation() == OptionPresentation.DESCRIPTION)
+                        .map(option -> option.displayNameText().component().getString())
+                        .anyMatch(text -> text.contains("Gemini API"));
+                    if (!hasGeminiTabNotice) {
+                        throw new AssertionError("Gemini settings must explain that the Gemini API tab key is used: " + displayed);
+                    }
+                }
+                default -> throw new AssertionError("Unexpected voice recognition provider: " + provider);
+            }
+
+            ConfigOption<?> showOriginal = option(category, "voice_show_original");
+            ConfigOption<?> translate = option(category, "voice_translate");
+            if (Boolean.FALSE.equals(translate.draftValue()) && showOriginal.isEnabled()) {
+                throw new AssertionError("Show-original must be disabled while translation is off.");
+            }
+            if (!captionsEnabled) {
+                for (ConfigOption<?> option : category.options()) {
+                    if ("voice_captions_enabled".equals(option.id())) {
+                        continue;
+                    }
+                    if (option.isEnabled()) {
+                        throw new AssertionError("Voice option remained enabled while captions were disabled: " + option.id());
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
+    private static void setVoiceOptionDraft(
+        ClientGameTestContext context,
+        Screen configScreen,
+        String optionId,
+        Object value
+    ) {
+        context.runOnClient(client -> {
+            ConfigOption<?> option = option(voiceCategory(selectedDefinition(requireActiveScreen(client, configScreen))), optionId);
+            setOptionDraft(option, value);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setOptionDraft(ConfigOption<?> option, Object value) {
+        ((ConfigOption<Object>) option).setDraftValue(value);
+    }
+
+    private static void captureEveryVoiceSettingsRow(
+        ClientGameTestContext context,
+        Screen configScreen,
+        int guiScale,
+        String stateName
+    ) {
+        scrollSettingsToTop(context, configScreen);
+        Set<String> expectedRows = context.computeOnClient(client -> displayedOptionIds(
+            voiceCategory(selectedDefinition(requireActiveScreen(client, configScreen)))
+        ));
+        SettingsPageState pageState = context.computeOnClient(client -> settingsPageState(
+            requireActiveScreen(client, configScreen)
+        ));
+        if (!pageState.fullyVisibleRows().containsAll(expectedRows)) {
+            Set<String> missing = new HashSet<>(expectedRows);
+            missing.removeAll(pageState.fullyVisibleRows());
+            throw new AssertionError("The screenshot viewport clips voice settings rows at GUI scale " + guiScale
+                + ": " + missing);
+        }
+        context.takeScreenshot("voice-settings-s" + guiScale + "-" + stateName);
+    }
+
+    private static void scrollSettingsToTop(ClientGameTestContext context, Screen configScreen) {
+        context.runOnClient(client -> {
+            requireActiveScreen(client, configScreen);
+            for (int index = 0; index < 64 && screenIntField(configScreen, "scrollOffset") > 0; index++) {
+                scrollSettings(configScreen, 1.0D);
+            }
+        });
+        context.waitTicks(2);
+        int offset = context.computeOnClient(client -> screenIntField(
+            requireActiveScreen(client, configScreen), "scrollOffset"
+        ));
+        if (offset != 0) {
+            throw new AssertionError("Could not return the voice settings list to its first row: scrollOffset=" + offset);
+        }
+    }
+
+    private static void scrollSettings(Screen configScreen, double deltaY) {
+        double x = Minecraft.getInstance().getWindow().getGuiScaledWidth() * 0.75D;
+        double y = Minecraft.getInstance().getWindow().getGuiScaledHeight() * 0.65D;
+        configScreen.mouseScrolled(x, y, 0, deltaY);
+    }
+
+    private static SettingsPageState settingsPageState(Screen configScreen) {
+        List<?> options = screenListField(configScreen, "renderedOptions");
+        List<?> rowHeights = screenListField(configScreen, "renderedRowHeights");
+        int scrollOffset = screenIntField(configScreen, "scrollOffset");
+        int contentTop = screenIntField(configScreen, "contentTop");
+        int contentBottom = screenIntField(configScreen, "contentBottom");
+        if (options.size() != rowHeights.size()) {
+            throw new AssertionError("ModDeck's rendered voice row layout is inconsistent: options=" + options.size()
+                + ", heights=" + rowHeights.size());
+        }
+        Set<String> fullyVisibleRows = new HashSet<>();
+        int rowTop = contentTop + 8 - scrollOffset;
+        for (int index = 0; index < options.size(); index++) {
+            ConfigOption<?> option = (ConfigOption<?>) options.get(index);
+            int rowHeight = (Integer) rowHeights.get(index);
+            if (rowTop >= contentTop && rowTop + rowHeight <= contentBottom) {
+                fullyVisibleRows.add(option.id());
+            }
+            rowTop += rowHeight;
+        }
+        return new SettingsPageState(scrollOffset, fullyVisibleRows);
+    }
+
+    private static Screen requireActiveScreen(Minecraft client, Screen expected) {
+        Screen active = client.gui.screen();
+        if (active != expected) {
+            throw new AssertionError("Voice settings were inspected on a stale screen after registration refresh: active="
+                + active + ", expected=" + expected);
+        }
+        return active;
+    }
+
+    private static Set<String> displayedOptionIds(ConfigCategory category) {
+        Set<String> ids = new HashSet<>();
+        category.options().stream().filter(ConfigOption::isDisplayed).map(ConfigOption::id).forEach(ids::add);
+        return ids;
+    }
+
+    private static void requireDisplayed(Set<String> displayed, String... ids) {
+        for (String id : ids) {
+            if (!displayed.contains(id)) {
+                throw new AssertionError("Expected voice option is hidden: " + id + "; displayed=" + displayed);
+            }
+        }
+    }
+
+    private static void requireNotDisplayed(Set<String> displayed, String... ids) {
+        for (String id : ids) {
+            if (displayed.contains(id)) {
+                throw new AssertionError("Voice option should be hidden for the selected provider: " + id + "; displayed=" + displayed);
+            }
+        }
+    }
+
+    private static ConfigOption<?> option(ConfigCategory category, String id) {
+        return category.options().stream().filter(option -> id.equals(option.id())).findFirst()
+            .orElseThrow(() -> new AssertionError("Missing voice option: " + id));
+    }
+
+    private static ConfigCategory voiceCategory(ConfigDefinition definition) {
+        return definition.categories().stream().filter(category -> "voice_captions".equals(category.id())).findFirst()
+            .orElseThrow(() -> new AssertionError("ModDeck did not register the voice settings category."));
+    }
+
+    private static String activeCategoryId(Screen configScreen) {
+        try {
+            int activeCategory = screenIntField(configScreen, "activeCategory");
+            ConfigDefinition selected = selectedDefinition(configScreen);
+            return selected.categories().get(activeCategory).id();
+        } catch (IndexOutOfBoundsException failure) {
+            throw new IllegalStateException("ModDeck's active category index is invalid.", failure);
+        }
+    }
+
+    private static ConfigDefinition selectedDefinition(Screen configScreen) {
+        try {
+            Field selectedField = configScreen.getClass().getDeclaredField("selected");
+            selectedField.setAccessible(true);
+            return (ConfigDefinition) selectedField.get(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not inspect ModDeck's selected config definition.", failure);
+        }
+    }
+
+    private static int screenIntField(Screen configScreen, String name) {
+        try {
+            Field field = configScreen.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getInt(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not inspect ModDeck screen field " + name + ".", failure);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<?> screenListField(Screen configScreen, String name) {
+        try {
+            Field field = configScreen.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return (List<Object>) field.get(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not inspect ModDeck screen field " + name + ".", failure);
+        }
+    }
+
+    private record SettingsPageState(int scrollOffset, Set<String> fullyVisibleRows) {
     }
 
     private static double[] voiceCategoryTabCenter(Screen configScreen, net.minecraft.client.Minecraft client) {
@@ -550,11 +903,7 @@ public final class VoiceCaptionScreenshotTest {
             }
             int width = visibleWidths.get(visibleIndex);
             int y = categoryTabsTopField.getInt(configScreen) + 16;
-            double scaleX = client.getWindow().getScreenWidth()
-                / (double) client.getWindow().getGuiScaledWidth();
-            double scaleY = client.getWindow().getScreenHeight()
-                / (double) client.getWindow().getGuiScaledHeight();
-            return new double[] {(x + width / 2.0D) * scaleX, y * scaleY};
+            return new double[] {x + width / 2.0D, y};
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Could not locate ModDeck's custom category tab hitbox.", failure);
         }

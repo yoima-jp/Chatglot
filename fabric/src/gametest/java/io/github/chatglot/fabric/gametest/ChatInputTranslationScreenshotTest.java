@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -99,6 +100,12 @@ public final class ChatInputTranslationScreenshotTest implements FabricClientGam
             }
             context.takeScreenshot("09-click-applied");
             VoiceCaptionScreenshotTest.runInCurrentWorld(context);
+            if (FabricLoader.getInstance().isModLoaded("voicechat")) {
+                // Stop the integrated server while the test still advances client/server ticks; SVC otherwise
+                // races the test context's disconnect wait against the game-test tick barrier.
+                singleplayer.getServer().runOnServer(server -> server.halt(false));
+                singleplayer.getServer().waitFor(server -> !server.isRunning(), 1200);
+            }
         }
         } finally {
             FakeProvider.releaseFirstRequest();

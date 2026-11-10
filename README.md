@@ -60,7 +60,7 @@ Voice captions are **off by default**. When enabled, Chatglot transcribes speech
 
 ### Requirements
 
-- [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) on your client and a Simple Voice Chat server, as required by the voice chat mod. Chatglot requires Simple Voice Chat `2.6.19` or later.
+- [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) on your client and a Simple Voice Chat server, as required by the voice chat mod. Chatglot requires Simple Voice Chat `2.6.19` or later. The **Voice captions** settings tab appears only while Simple Voice Chat is installed on your client.
 - Chatglot is client-side; other players and the server do not need Chatglot.
 - Local recognition's bundled native runtime supports Windows x64, macOS x64/arm64, and Linux x64/arm64.
 
@@ -82,7 +82,7 @@ These are FLEURS results using eight clips per language after a simulated Simple
 
 - **OpenAI-compatible API** sends audio to an OpenAI-compatible transcription endpoint such as OpenAI, Groq, or a self-hosted service. Configure the base URL, model, and speech API key. If the speech key is blank and the base URL is OpenAI's default, Chatglot uses your existing OpenAI API key.
 - **Gemini API** uses your configured Gemini API key and speech model.
-- **Speech language** defaults to `auto`; you can enter a language code as a hint.
+- **Speech language** is a dropdown with **Auto** and named language choices. A selected language is stored as a language code and used as a recognition hint; choose **Auto** to let supported models detect it.
 
 The **Caption display** setting chooses **Above player** or **HUD only**. Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
 
@@ -239,7 +239,7 @@ Translating a chat draft sends the text in the input field to the selected provi
 
 ## Developer workflow
 
-Run `./gradlew :fabric:runClientGameTest` to launch the client game tests; screenshots are saved under `fabric/run/clientGameTest/screenshots`.
+Run `./gradlew :fabric:runClientGameTest` to launch the client game tests; screenshots are saved under `fabric/build/run/clientGameTest/screenshots`.
 
 ## Source & License
 

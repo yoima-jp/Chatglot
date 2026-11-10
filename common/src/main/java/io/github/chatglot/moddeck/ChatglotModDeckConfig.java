@@ -281,6 +281,7 @@ function jsonResponse(data) {
     private static volatile Component localBackendStatusMessage = Component.empty();
     private static volatile String lastLocalBackendChatMessage = "";
     private static volatile VoiceModelDownloadAction activeVoiceModelDownload;
+    private static VoiceCaptionDrafts pendingVoiceCaptionDrafts;
     private static final AtomicLong voiceModelStatusWatchGeneration = new AtomicLong();
 
     // ModDeck option IDs must match [a-z0-9_.-]. Keep them stable so existing
@@ -317,7 +318,8 @@ function jsonResponse(data) {
         ChatglotRuntime runtime = ChatglotRuntime.get();
         ChatglotConfig config = runtime.configManager().get();
 
-        ConfigDefinition definition = buildMainDefinition(runtime, config);
+        pendingVoiceCaptionDrafts = null;
+        ConfigDefinition definition = buildMainDefinition(runtime, config, null);
         ConfigScreenApi.register(definition);
     }
 
@@ -339,11 +341,17 @@ function jsonResponse(data) {
         ChatglotRuntime runtime = ChatglotRuntime.get();
         ChatglotConfig config = runtime.configManager().get();
         var statusAtBuild = runtime.voiceCaptionService().localSpeechModelStatus(config.voiceLocalModelId);
-        ConfigScreenApi.registerOrReplace(buildMainDefinition(runtime, config));
+        VoiceCaptionDrafts voiceDrafts = pendingVoiceCaptionDrafts;
+        pendingVoiceCaptionDrafts = null;
+        ConfigScreenApi.registerOrReplace(buildMainDefinition(runtime, config, voiceDrafts));
         watchVoiceModelStatusAfterScreenOpens(runtime, config, config.voiceLocalModelId, statusAtBuild);
     }
 
-    private static ConfigDefinition buildMainDefinition(ChatglotRuntime runtime, ChatglotConfig config) {
+    private static ConfigDefinition buildMainDefinition(
+        ChatglotRuntime runtime,
+        ChatglotConfig config,
+        VoiceCaptionDrafts voiceDrafts
+    ) {
         // Collect Minecraft language choices once at build time. Choices are a
         // snapshot; if the player changes language while the screen is open,
         // closing and reopening the screen refreshes them.
@@ -576,13 +584,25 @@ function jsonResponse(data) {
             stringCodec(),
             ConfigText::literal
         );
+        boolean voiceCaptionsEnabledValue = voiceDrafts == null
+            ? config.voiceCaptionsEnabled
+            : voiceDrafts.captionsEnabled();
+        String voiceRecognitionProviderValue = voiceDrafts == null
+            ? config.voiceRecognitionProvider
+            : voiceDrafts.recognitionProvider();
+        String voiceLocalModelIdValue = voiceDrafts == null
+            ? config.voiceLocalModelId
+            : voiceDrafts.localModelId();
+        String voiceSpeechLanguageValue = voiceDrafts == null
+            ? config.voiceSpeechLanguage
+            : voiceDrafts.speechLanguage();
         BooleanOption voiceCaptionsEnabled = booleanOption(
-            "voice_captions_enabled", "chatglot.config.voice.enabled", config.voiceCaptionsEnabled
+            "voice_captions_enabled", "chatglot.config.voice.enabled", voiceCaptionsEnabledValue
         );
         SelectorOption<String> voiceRecognitionProvider = selectorOption(
             "voice_recognition_provider",
             "chatglot.config.voice.provider",
-            config.voiceRecognitionProvider,
+            voiceRecognitionProviderValue,
             List.of("local", "openai_compatible", "gemini"),
             stringCodec(),
             value -> ConfigText.translatable("chatglot.config.voice.provider." + value)
@@ -593,51 +613,57 @@ function jsonResponse(data) {
         SelectorOption<String> voiceLocalModelId = selectorOption(
             "voice_local_model_id",
             "chatglot.config.voice.local_model",
-            selectableVoiceLocalModels.contains(config.voiceLocalModelId) ? config.voiceLocalModelId : "",
+            selectableVoiceLocalModels.contains(voiceLocalModelIdValue) ? voiceLocalModelIdValue : "",
             selectableVoiceLocalModels,
             stringCodec(),
             ChatglotModDeckConfig::voiceModelOptionLabel
         );
         List<String> selectableVoiceSpeechLanguages = collectVoiceSpeechLanguages(
-            config.voiceLocalModelId, config.voiceSpeechLanguage
+            voiceRecognitionProviderValue, voiceLocalModelIdValue, voiceSpeechLanguageValue
         );
         SelectorOption<String> voiceSpeechLanguage = selectorOption(
             "voice_speech_language",
             "chatglot.config.voice.speech_language",
-            selectableVoiceSpeechLanguages.contains(config.voiceSpeechLanguage) ? config.voiceSpeechLanguage : "auto",
+            selectableVoiceSpeechLanguages.contains(voiceSpeechLanguageValue) ? voiceSpeechLanguageValue : "auto",
             selectableVoiceSpeechLanguages,
             stringCodec(),
             ChatglotModDeckConfig::voiceSpeechLanguageOptionLabel
         );
         StringOption voiceApiBaseUrl = stringOption(
-            "voice_api_base_url", "chatglot.config.voice.api_base_url", config.voiceApiBaseUrl, 512
+            "voice_api_base_url", "chatglot.config.voice.api_base_url",
+            voiceDrafts == null ? config.voiceApiBaseUrl : voiceDrafts.apiBaseUrl(), 512
         );
         StringOption voiceApiKey = stringOption(
-            "voice_api_key", "chatglot.config.voice.api_key", config.voiceApiKey, 256
+            "voice_api_key", "chatglot.config.voice.api_key",
+            voiceDrafts == null ? config.voiceApiKey : voiceDrafts.apiKey(), 256
         );
         StringOption voiceApiModel = stringOption(
-            "voice_api_model", "chatglot.config.voice.api_model", config.voiceApiModel, 128
+            "voice_api_model", "chatglot.config.voice.api_model",
+            voiceDrafts == null ? config.voiceApiModel : voiceDrafts.apiModel(), 128
         );
         StringOption voiceGeminiModel = stringOption(
-            "voice_gemini_model", "chatglot.config.voice.gemini_model", config.voiceGeminiModel, 128
+            "voice_gemini_model", "chatglot.config.voice.gemini_model",
+            voiceDrafts == null ? config.voiceGeminiModel : voiceDrafts.geminiModel(), 128
         );
         SelectorOption<String> voiceCaptionDisplay = selectorOption(
             "voice_caption_display",
             "chatglot.config.voice.display",
-            config.voiceCaptionDisplay,
+            voiceDrafts == null ? config.voiceCaptionDisplay : voiceDrafts.display(),
             List.of("above_head", "hud_only"),
             stringCodec(),
             value -> ConfigText.translatable("chatglot.config.voice.display." + value)
         );
         IntegerOption voiceCaptionDuration = integerOption(
             "voice_caption_duration", "chatglot.config.voice.duration",
-            config.voiceCaptionDurationSeconds, 2, 20, 1
+            voiceDrafts == null ? config.voiceCaptionDurationSeconds : voiceDrafts.durationSeconds(), 2, 20, 1
         );
         BooleanOption voiceShowOriginal = booleanOption(
-            "voice_show_original", "chatglot.config.voice.show_original", config.voiceShowOriginal
+            "voice_show_original", "chatglot.config.voice.show_original",
+            voiceDrafts == null ? config.voiceShowOriginal : voiceDrafts.showOriginal()
         );
         BooleanOption voiceTranslate = booleanOption(
-            "voice_translate", "chatglot.config.voice.translate", config.voiceTranslate
+            "voice_translate", "chatglot.config.voice.translate",
+            voiceDrafts == null ? config.voiceTranslate : voiceDrafts.translate()
         );
 
         voiceCaptionsEnabled.onChanged(value -> {
@@ -647,11 +673,12 @@ function jsonResponse(data) {
         voiceRecognitionProvider.onChanged(value -> {
             config.voiceRecognitionProvider = value;
             configureVoiceCaptions(runtime, config);
+            refreshVoiceSettingsScreen();
         });
         voiceLocalModelId.onChanged(value -> {
             config.voiceLocalModelId = value;
             configureVoiceCaptions(runtime, config);
-            refreshVoiceModelStatusScreen();
+            refreshVoiceSettingsScreen();
         });
 
         ConfigDefinition.Builder definition = ConfigDefinition.builder(ChatglotConstants.MOD_ID)
@@ -1158,8 +1185,12 @@ function jsonResponse(data) {
         return ConfigText.literal(languageCode);
     }
 
-    private static List<String> collectVoiceSpeechLanguages(String modelId, String configuredLanguage) {
-        List<String> languages = new ArrayList<>("sense-voice-small".equals(modelId)
+    private static List<String> collectVoiceSpeechLanguages(
+        String recognitionProvider,
+        String modelId,
+        String configuredLanguage
+    ) {
+        List<String> languages = new ArrayList<>("local".equals(recognitionProvider) && "sense-voice-small".equals(modelId)
             ? SENSE_VOICE_SPEECH_LANGUAGES
             : VOICE_SPEECH_LANGUAGES);
         if (configuredLanguage != null
@@ -1234,7 +1265,7 @@ function jsonResponse(data) {
         );
     }
 
-    private static void refreshVoiceModelStatusScreen() {
+    private static void refreshVoiceSettingsScreen() {
         voiceModelStatusWatchGeneration.incrementAndGet();
         Screen current = currentScreen();
         if (current != null) {
@@ -1568,15 +1599,61 @@ function jsonResponse(data) {
         return client != null ? client.gui.screen() : null;
     }
 
+    private static VoiceCaptionDrafts captureVoiceCaptionDrafts() {
+        ConfigDefinition definition = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElse(null);
+        if (definition == null || definition.option(CAT_VOICE_CAPTIONS, "voice_recognition_provider").isEmpty()) {
+            return null;
+        }
+        return new VoiceCaptionDrafts(
+            voiceDraftValue(definition, "voice_captions_enabled", Boolean.class),
+            voiceDraftValue(definition, "voice_recognition_provider", String.class),
+            voiceDraftValue(definition, "voice_local_model_id", String.class),
+            voiceDraftValue(definition, "voice_speech_language", String.class),
+            voiceDraftValue(definition, "voice_api_base_url", String.class),
+            voiceDraftValue(definition, "voice_api_key", String.class),
+            voiceDraftValue(definition, "voice_api_model", String.class),
+            voiceDraftValue(definition, "voice_gemini_model", String.class),
+            voiceDraftValue(definition, "voice_caption_display", String.class),
+            voiceDraftValue(definition, "voice_caption_duration", Integer.class),
+            voiceDraftValue(definition, "voice_show_original", Boolean.class),
+            voiceDraftValue(definition, "voice_translate", Boolean.class)
+        );
+    }
+
+    private static <T> T voiceDraftValue(ConfigDefinition definition, String optionId, Class<T> type) {
+        Object draft = definition.option(CAT_VOICE_CAPTIONS, optionId)
+            .map(option -> option.draftValue())
+            .orElse(null);
+        return type.cast(draft);
+    }
+
     private static void refreshScreen(Screen parent) {
         Minecraft client = Minecraft.getInstance();
         if (client == null || client.gui == null) {
             return;
         }
+        // Rebuilding the definition replaces every option instance, so carry voice drafts into the next one.
+        pendingVoiceCaptionDrafts = captureVoiceCaptionDrafts();
         // Recreate the screen so dynamic model lists and status text are rebuilt.
         // ModDeckApi is client-only in the substituted ModDeck project, so navigation is
         // delegated to the fabric module while the common module keeps the definitions.
         ChatglotModDeckScreenOpener.open(ChatglotConstants.MOD_ID, parent);
+    }
+
+    private record VoiceCaptionDrafts(
+        boolean captionsEnabled,
+        String recognitionProvider,
+        String localModelId,
+        String speechLanguage,
+        String apiBaseUrl,
+        String apiKey,
+        String apiModel,
+        String geminiModel,
+        String display,
+        int durationSeconds,
+        boolean showOriginal,
+        boolean translate
+    ) {
     }
 
     private static void copyGasScriptTemplate(Minecraft client) {

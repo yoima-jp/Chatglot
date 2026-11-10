@@ -363,6 +363,7 @@ public final class LocalSpeechEngine implements AutoCloseable {
         if (language.equals("yue") || language.equals("zh-yue")) {
             return "yue";
         }
+        // An empty hint requests SenseVoice auto-detection for unsupported API or legacy codes.
         return switch (language) {
             case "zh", "en", "ja", "ko" -> language;
             default -> "";

@@ -10,6 +10,7 @@ import com.yoima.moddeck.api.ConfigDefinition;
 import com.yoima.moddeck.api.ConfigRegistry;
 import com.yoima.moddeck.api.option.BooleanOption;
 import com.yoima.moddeck.api.option.IntegerOption;
+import com.yoima.moddeck.api.option.SelectorOption;
 import com.yoima.moddeck.api.option.StringOption;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -39,12 +40,16 @@ class ChatglotModDeckConfigTest {
         // ModDeck rejects duplicate registrations, so clear its internal registry before each
         // test. ConfigRegistry.clearForTests() is package-private by design; we call it via
         // reflection to keep the public API strict while still allowing isolated unit tests.
-        Method clear = ConfigRegistry.class.getDeclaredMethod("clearForTests");
-        clear.setAccessible(true);
-        clear.invoke(null);
+        clearConfigRegistry();
 
         tempDir = Files.createTempDirectory("chatglot-moddeck-test");
         ChatglotRuntime.initialize(tempDir, tempDir);
+    }
+
+    private static void clearConfigRegistry() throws Exception {
+        Method clear = ConfigRegistry.class.getDeclaredMethod("clearForTests");
+        clear.setAccessible(true);
+        clear.invoke(null);
     }
 
     @AfterEach
@@ -105,6 +110,32 @@ class ChatglotModDeckConfigTest {
         var targetLanguage = definition.option("general", "target_language").orElseThrow();
 
         assertDoesNotThrow(() -> targetLanguage.decode("MINECRAFT_DEFAULT"));
+    }
+
+    @Test
+    void voiceSpeechLanguageChoicesFollowRecognitionProvider() throws Exception {
+        ChatglotRuntime runtime = ChatglotRuntime.get();
+        ChatglotConfig config = runtime.configManager().get();
+        config.voiceLocalModelId = "sense-voice-small";
+        config.voiceRecognitionProvider = "gemini";
+        runtime.setSimpleVoiceChatAvailable(true);
+
+        ChatglotModDeckConfig.register();
+        ConfigDefinition definition = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElseThrow();
+        SelectorOption<?> speechLanguage = (SelectorOption<?>) definition
+            .option("voice_captions", "voice_speech_language").orElseThrow();
+        assertEquals(List.of(
+            "auto", "en", "ja", "zh", "ko", "yue", "es", "fr", "de", "pt", "ru", "it",
+            "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi"
+        ), speechLanguage.choices());
+
+        config.voiceRecognitionProvider = "local";
+        clearConfigRegistry();
+        ChatglotModDeckConfig.register();
+        definition = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElseThrow();
+        speechLanguage = (SelectorOption<?>) definition
+            .option("voice_captions", "voice_speech_language").orElseThrow();
+        assertEquals(List.of("auto", "zh", "en", "ja", "ko", "yue"), speechLanguage.choices());
     }
 
     @Test

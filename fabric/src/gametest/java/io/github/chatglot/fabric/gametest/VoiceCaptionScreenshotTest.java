@@ -149,7 +149,7 @@ public final class VoiceCaptionScreenshotTest {
                 config,
                 LanguageUtil.resolveConfiguredTargetLanguage(config.targetLanguage)
             );
-            runtime.voiceCaptionService().setWorldPresent(true);
+            runtime.voiceCaptionService().setWorld(client.level, client.level != null && client.player != null);
         });
     }
 

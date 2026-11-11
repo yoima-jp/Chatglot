@@ -631,6 +631,16 @@ function jsonResponse(data) {
             stringCodec(),
             ChatglotModDeckConfig::voiceModelOptionLabel
         );
+        SelectorOption<Integer> voiceLocalMaxEngines = selectorOption(
+            "voice_local_max_engines",
+            "chatglot.config.voice.max_engines",
+            voiceDrafts == null ? config.voiceLocalMaxEngines : voiceDrafts.localMaxEngines(),
+            List.of(0, 1, 2, 3, 4),
+            new IntegerCodec(),
+            value -> value == 0
+                ? ConfigText.translatable("chatglot.config.voice.max_engines.auto")
+                : ConfigText.literal(Integer.toString(value))
+        );
         List<String> selectableVoiceSpeechLanguages = collectVoiceSpeechLanguages(
             voiceRecognitionProviderValue, voiceLocalModelIdValue, voiceSpeechLanguageValue
         );
@@ -730,8 +740,8 @@ function jsonResponse(data) {
         if (runtime.isSimpleVoiceChatAvailable()) {
             appendVoiceCaptionCategory(
                 definition, runtime, config, voiceCaptionsEnabled, voiceRecognitionProvider, voiceLocalModelId,
-                voiceSpeechLanguage, voiceApiBaseUrl, voiceApiKey, voiceApiModel, voiceGeminiModel,
-                voiceCaptionDisplay, voiceCaptionDuration, voiceShowOriginal, voiceTranslate
+                voiceLocalMaxEngines, voiceSpeechLanguage, voiceApiBaseUrl, voiceApiKey, voiceApiModel,
+                voiceGeminiModel, voiceCaptionDisplay, voiceCaptionDuration, voiceShowOriginal, voiceTranslate
             );
         }
 
@@ -847,6 +857,7 @@ function jsonResponse(data) {
         BooleanOption voiceCaptionsEnabled,
         SelectorOption<String> voiceRecognitionProvider,
         SelectorOption<String> voiceLocalModelId,
+        SelectorOption<Integer> voiceLocalMaxEngines,
         SelectorOption<String> voiceSpeechLanguage,
         StringOption voiceApiBaseUrl,
         StringOption voiceApiKey,
@@ -926,6 +937,15 @@ function jsonResponse(data) {
                 ConfigText.translatable("chatglot.config.voice.local_model.delete"),
                 () -> deleteVoiceModel(runtime, config, currentScreen())
             ).displayedWhen(ConfigRequirement.all(localProvider, modelInstalled))
+                .enabledWhen(voiceEnabled))
+            // The pool size is local-only: the API providers already run one request per speaker.
+            .addOption(voiceLocalMaxEngines
+                .displayedWhen(localProvider)
+                .enabledWhen(voiceEnabled))
+            .addOption(new DescriptionOption(
+                "voice_local_max_engines_hint",
+                ConfigText.translatable("chatglot.config.voice.max_engines.hint")
+            ).displayedWhen(localProvider)
                 .enabledWhen(voiceEnabled))
             .addOption(voiceApiBaseUrl
                 .displayedWhen(openAiProvider)
@@ -1040,6 +1060,7 @@ function jsonResponse(data) {
             case "voice_captions_enabled" -> config.voiceCaptionsEnabled = (Boolean) draft;
             case "voice_recognition_provider" -> config.voiceRecognitionProvider = (String) draft;
             case "voice_local_model_id" -> config.voiceLocalModelId = (String) draft;
+            case "voice_local_max_engines" -> config.voiceLocalMaxEngines = (Integer) draft;
             case "voice_speech_language" -> config.voiceSpeechLanguage = (String) draft;
             case "voice_api_base_url" -> config.voiceApiBaseUrl = (String) draft;
             case "voice_api_key" -> config.voiceApiKey = (String) draft;
@@ -1627,6 +1648,7 @@ function jsonResponse(data) {
             voiceDraftValue(definition, "voice_captions_enabled", Boolean.class),
             voiceDraftValue(definition, "voice_recognition_provider", String.class),
             voiceDraftValue(definition, "voice_local_model_id", String.class),
+            voiceDraftValue(definition, "voice_local_max_engines", Integer.class),
             voiceDraftValue(definition, "voice_speech_language", String.class),
             voiceDraftValue(definition, "voice_api_base_url", String.class),
             voiceDraftValue(definition, "voice_api_key", String.class),
@@ -1663,6 +1685,7 @@ function jsonResponse(data) {
         boolean captionsEnabled,
         String recognitionProvider,
         String localModelId,
+        int localMaxEngines,
         String speechLanguage,
         String apiBaseUrl,
         String apiKey,
@@ -1895,6 +1918,19 @@ function jsonResponse(data) {
     private static final class StringCodec implements ValueCodec<String> {
         @Override public String encode(String value) { return value; }
         @Override public String decode(String value) { return value; }
+    }
+
+    /** Selector codec for the numeric voice pool size, whose 0 means the automatic rule. */
+    private static final class IntegerCodec implements ValueCodec<Integer> {
+        @Override public String encode(Integer value) { return Integer.toString(value); }
+
+        @Override public Integer decode(String value) {
+            try {
+                return Math.clamp(Integer.parseInt(value), 0, 4);
+            } catch (NumberFormatException invalid) {
+                return 0;
+            }
+        }
     }
 
     private record MinecraftLanguageOption(String code, ConfigText label) {

@@ -91,7 +91,7 @@ The **Caption display** setting chooses **Above player** or **HUD only**. Captio
 
 Above-player captions prioritize the newest utterance and its translation; the original transcript uses any remaining rows. Long text is shortened with an ellipsis when it exceeds the display limit.
 
-Several nearby players can speak at once. Recognition is queued per speaker and served in turn, so one talkative player cannot delay everyone else, and each speaker's captions stay in the order they were spoken. OpenAI-compatible and Gemini recognition transcribe up to three speakers in parallel; the local engine stays serial because a single engine instance cannot decode two utterances at once. Speech that has already waited more than eight seconds is dropped instead of appearing long after it was said, and a translation that would arrive after its caption expired is skipped, leaving the original transcript visible. Translations wait in a short queue instead of failing when the limit is reached.
+Several nearby players can speak at once. Recognition is queued per speaker and served in turn, so one talkative player cannot delay everyone else, and each speaker's captions stay in the order they were spoken. The local engine runs an elastic pool of recognizer slots: it starts with one, loads another when an utterance is already waiting and every loaded slot is busy, and closes slots that stayed idle for a minute. **Parallel recognition** chooses the maximum (Auto by default, or 1–4); Auto is one slot per three logical processors, at most two for Whisper Small and Parakeet TDT 0.6B v3 because each of their engines needs about 1.2 GiB. An extra slot is skipped while free memory is below twice the model size plus 512 MiB. OpenAI-compatible and Gemini recognition transcribe one request per speaker, up to 16 at once, and honour a provider's `Retry-After` after HTTP 429 or 503 instead of retrying immediately. Speech that has already waited more than five seconds is dropped as an overload safety valve instead of appearing long after it was said, and a translation that would arrive after its caption expired is skipped, leaving the original transcript visible. Translations wait in a queue instead of failing when the limit is reached, and voice translations use their own lane so they are not serialised behind chat translations.
 
 Captions are produced after a speaker pauses, not word by word. Accuracy varies with microphone quality, slang, and names. Local models use CPU and RAM while processing; a rare native speech-engine crash could close Minecraft.
 
@@ -101,7 +101,7 @@ Captions are produced after a speaker pauses, not word by word. Accuracy varies 
 - `/chatglot voice model install <id>`
 - `/chatglot voice model delete <id>`
 - `/chatglot voice record on|off`
-- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped frames, and total dropped utterances with the per-stage breakdown: recognition queue full, stale before recognition, stale before translation, translation queue full, and engine rejections). API keys are never printed.
+- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, how many local engines are loaded out of the maximum, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped frames, total dropped utterances with the per-stage breakdown: recognition queue full, stale before recognition, stale before translation, translation queue full, and engine rejections, plus rate-limited retries). API keys are never printed.
 
 `/chatglot voice record on` saves each incoming utterance as a WAV file in `<Minecraft game directory>/chatglot/voice-recordings/`; `off` stops recording. Recording stops after 250 WAV files or 256 MiB total. These saved files stay on your PC and are never uploaded by the recording feature; a selected API recognition provider may separately receive audio for transcription.
 
@@ -167,6 +167,8 @@ Key settings:
 - `requestTimeoutSeconds` — Network timeout (`5`-`240` seconds)
 - `maxConcurrentTranslations` — Max parallel translation requests (`1`-`16`)
   For `translategemma_local`, this also sets the managed `llama-server` `--parallel` value.
+  Voice caption translations use their own lane of up to 8 requests and are not limited by this value.
+- `voiceLocalMaxEngines` — Local recognizer slots to run at once (`0` = auto, otherwise `1`-`4`)
 - `translationCacheEnabled` — Enable the local persistent translation cache (default: `true`)
 - `translationCacheMaxEntries` — Maximum cache size, using least-recently-used eviction (default: `5000`)
 - `useSharedAppDataSettings` — Share API keys, model settings, and local backend settings through `%LOCALAPPDATA%`

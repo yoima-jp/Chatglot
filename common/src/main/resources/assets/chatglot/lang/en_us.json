@@ -302,6 +302,9 @@
   "chatglot.config.voice.local_model.download_failed": "Could not install the model: %s",
   "chatglot.config.voice.local_model.delete_complete": "Deleted %s.",
   "chatglot.config.voice.local_model.delete_failed": "Could not delete the model: %s",
+  "chatglot.config.voice.max_engines": "Parallel recognition",
+  "chatglot.config.voice.max_engines.auto": "Auto",
+  "chatglot.config.voice.max_engines.hint": "Each extra engine uses more memory and CPU.",
   "chatglot.config.voice.speech_language": "Speech language",
   "chatglot.config.voice.speech_language.auto": "Auto-detect",
   "chatglot.config.voice.speech_language.en": "English (en)",
@@ -451,9 +454,11 @@
   "chatglot.command.voice.status.feature": "Voice captions enabled: %s",
   "chatglot.command.voice.status.svc": "Simple Voice Chat: detected %s · public API compatible %s · connected %s",
   "chatglot.command.voice.status.recognition.local": "Recognition: %s · %s · installed %s · engine %s",
+  "chatglot.command.voice.status.recognition.slots": "Local engines: %s of %s loaded",
   "chatglot.command.voice.status.recognition.api": "Recognition: %s · %s · model %s",
   "chatglot.command.voice.status.translation": "Transcript translation: %s",
   "chatglot.command.voice.status.gate": "Audio: gate accepted %s / rejected %s · muted frames %s · out-of-range frames %s",
   "chatglot.command.voice.status.processing": "Processing: recognized %s · translated %s · dropped frames %s",
-  "chatglot.command.voice.status.drops": "Utterance drops: total %s · recognition queue full %s · stale before recognition %s · stale before translation %s · translation queue full %s · engine rejected %s"
+  "chatglot.command.voice.status.drops": "Utterance drops: total %s · recognition queue full %s · stale before recognition %s · stale before translation %s · translation queue full %s · engine rejected %s",
+  "chatglot.command.voice.status.rate_limited": "Rate-limited retries: %s"
 }

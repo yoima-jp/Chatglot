@@ -25,6 +25,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongConsumer;
 import org.slf4j.Logger;
@@ -67,6 +69,10 @@ public final class LocalSpeechEngine implements AutoCloseable {
     private final Object submissionLock = new Object();
     private final CompletableFuture<Void> initialized = new CompletableFuture<>();
     private final AtomicLong droppedTranscriptions = new AtomicLong();
+    // Counts decodes that were accepted but have not returned from JNI yet. A caller that gives up
+    // (invalidation interrupts it) does not clear it: the native decode keeps running on the engine
+    // thread, so the pool must not start a second decode on the same recognizer.
+    private final AtomicInteger pendingDecodes = new AtomicInteger();
     private volatile State state = State.STARTING;
     private volatile String unavailableReason;
     private OfflineRecognizer recognizer;
@@ -149,6 +155,14 @@ public final class LocalSpeechEngine implements AutoCloseable {
         return unavailableReason;
     }
 
+    /**
+     * True while a decode is queued or running on this engine, including after the waiting caller
+     * was interrupted. The pool uses it to keep one recognizer to one native decode at a time.
+     */
+    public boolean isBusy() {
+        return pendingDecodes.get() > 0;
+    }
+
     /** Waits at most the given duration for model initialization and returns the observed state. */
     public State awaitReady(Duration timeout) {
         try {
@@ -167,14 +181,28 @@ public final class LocalSpeechEngine implements AutoCloseable {
     public LocalTranscript transcribe(float[] samples, String languageHintOrNull) {
         Objects.requireNonNull(samples, "samples");
         float[] stableSamples = samples.clone();
+        // Set when the waiting caller gives up. The engine task owns the busy marker and releases
+        // it in its own finally, so the marker can never be cleared while a native decode runs.
+        AtomicBoolean abandoned = new AtomicBoolean();
         Future<LocalTranscript> result;
         synchronized (submissionLock) {
             if (state == State.CLOSING || state == State.CLOSED || state == State.UNAVAILABLE) {
                 return emptyTranscript();
             }
+            pendingDecodes.incrementAndGet();
             try {
-                result = engineThread.submit(() -> transcribeOnEngineThread(stableSamples, languageHintOrNull));
+                result = engineThread.submit(() -> {
+                    try {
+                        if (abandoned.get()) {
+                            return emptyTranscript();
+                        }
+                        return transcribeOnEngineThread(stableSamples, languageHintOrNull);
+                    } finally {
+                        pendingDecodes.decrementAndGet();
+                    }
+                });
             } catch (RejectedExecutionException closing) {
+                pendingDecodes.decrementAndGet();
                 long dropped = droppedTranscriptions.incrementAndGet();
                 droppedTranscriptionListener.accept(1L);
                 if (dropped == 1) {
@@ -186,10 +214,11 @@ public final class LocalSpeechEngine implements AutoCloseable {
         try {
             return result.get();
         } catch (InterruptedException interrupted) {
-            // Cancel only queued work; an active JNI decode stays serialized on the engine thread.
-            if (result.cancel(false)) {
-                engineThread.remove((Runnable) result);
-            }
+            // Cancelling the future cannot prove the decode has not started: FutureTask.cancel can
+            // succeed after run() passed its state check, and the JNI call would then continue while
+            // the slot looked free. Mark the queued task instead and let its finally release the
+            // marker once the native call (if any) has returned.
+            abandoned.set(true);
             Thread.currentThread().interrupt();
             return emptyTranscript();
         } catch (CancellationException cancelled) {
@@ -419,8 +448,12 @@ public final class LocalSpeechEngine implements AutoCloseable {
             if (!closeSubmitted) {
                 closeSubmitted = true;
                 state = State.CLOSING;
+                // Queued decodes are dropped so the release task fits in the one-slot queue. The
+                // busy marker is left alone: a cancelled task may already be running its native
+                // call, and a closed engine is never dispatched to again.
                 for (Runnable queuedTask : engineThread.getQueue()) {
-                    if (queuedTask instanceof Future<?> queuedFuture && queuedFuture.cancel(false)) {
+                    if (queuedTask instanceof Future<?> queuedFuture) {
+                        queuedFuture.cancel(false);
                         engineThread.remove(queuedTask);
                     }
                 }

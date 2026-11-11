@@ -179,26 +179,41 @@ forces one recogniser configuration per batch, so per-utterance language hints a
 
 ## Recommendation
 
-**Whisper Base.** A second engine is worth it; more threads are not. One engine with two threads (today's production default)
-meets the deadline at every speaker count, but its ten-speaker end-to-end p95 is 7.2 s, uncomfortably close to the 8 s budget.
-Two engines with one thread each cut that to 4.1 s while using *less* CPU (68% against 140%), for about 478 MiB more resident
-memory. Two engines with two threads each reach 3.0 s at 173% CPU. Take the second engine when memory allows and the server
-regularly has more than about three concurrent speakers; otherwise one engine at two threads is adequate.
+**Adopted design: an elastic pool of independent engines.** The tables above say that capacity has to come from more
+recognizer instances, not from more threads inside one, so the local provider now runs a pool of `LocalSpeechEngine`
+slots. Each slot owns its recognizer and its thread, and the pool starts with one slot, loads another only when an
+utterance is already waiting and every loaded slot is busy, and closes slots that stayed idle for 60 s while keeping at
+least one. Loading happens in the background, so neither the game thread nor a decoding slot ever waits for a model.
 
-**Whisper Small.** A second engine helps but does not solve it. One engine at two threads misses 52.0% of utterances overall and
-78% at ten speakers. Two engines with two threads each improve that to 35.7% overall and 64% at ten speakers, but cost 2271 MiB
-plus 314% CPU. Whisper Small is sound up to about five speakers with two engines at two threads each (7% misses) or three
-speakers with a single engine (0% misses), and unusable at ten in every configuration. For busier servers prefer Whisper Base, or
-cap how many speakers are recognised locally at once and let the rest fall back.
+**Why a pool rather than a fixed pair.** A fixed second engine would pay its memory on every server, including the
+single-player case where one engine never misses a deadline. Growing on demand keeps the quiet case at one engine and
+gives the busy case the second engine exactly when the queue proves it is needed. On Whisper Base the second engine is
+the decisive step: ten speakers go from 7.2 s to 4.1 s end-to-end p95 with one thread per engine, and to 3.0 s with two,
+while one engine with four threads only reaches 5.8 s at 312% CPU. Growth is triggered by waiting work, so the pool
+converges on the number of engines the offered load actually needs.
 
-**SenseVoice Small.** Neither a second engine nor more threads is justified. One engine with one thread already has no deadline
-misses and a 1.8 s end-to-end p99 at ten speakers; two threads halve that p99 (1.8 s → 0.9 s) and raise total CPU from 25% to
-56%, which is a reasonable default. Do not add a second engine (1001 MiB, no deadline benefit) and do not add batching.
+**Auto size rule.** `voiceLocalMaxEngines` is `0` for auto, otherwise 1–4. Auto is
+`clamp(availableProcessors / 3, 1, 4)`: one slot per three logical processors, which leaves the render thread, the
+garbage collector, and the rest of the game the cores they need, and matches the measured cost of a two-thread slot
+(Whisper Base at two threads already uses 140% CPU). Auto is capped at two for Whisper Small and Parakeet TDT 0.6B v3,
+because those models need about 1.2 GiB resident per engine (Whisper Small: 1261 MiB for one engine at two threads, 2271 MiB for two),
+so a larger pool would trade a machine's memory for a latency gain the model cannot deliver anyway: Whisper Small still
+misses 64% of ten-speaker utterances with two engines at two threads each.
 
-**Sensible default.** Keep one `LocalSpeechEngine` at two threads. It is sufficient for SenseVoice and Whisper Base at every
-measured speaker count and for Whisper Small up to three speakers, so it remains the best single default. Adding a second engine
-at one thread each is the better lever when more headroom is needed: it lowers CPU and tail latency for Whisper at the cost of
-about 400–900 MiB of resident memory. Raising `numThreads` to four is the worst option — it multiplies CPU for little capacity.
+**Memory guard.** Before loading an extra slot the pool reads free physical memory and skips growth when it is below
+twice the model's on-disk size plus 512 MiB, logging that decision once at info. A slot is a mapped copy of the model
+plus decode workspace, so the guard keeps the machine from swapping on a server that already has a large world loaded;
+the pool then simply stays at its current size and the 5 s staleness valve handles the overload.
+
+**Threads per slot stay at two.** The default two threads is the measured sweet spot for one engine, and the ceiling of
+four is unchanged. Raising it is the worst lever in the tables: Whisper Base goes from 1.108 to 1.543 utterances/s while
+total CPU rises from 98% to 623%.
+
+**Per model.** Whisper Base is the model the pool is designed for: it meets the deadline at every measured speaker count
+with one engine and reaches 3.0 s at ten speakers with two. SenseVoice Small needs no second engine (one engine at two
+threads already gives a 0.9 s end-to-end p99 at ten speakers), so Auto keeps it at one on small machines and growth only
+happens if a real queue appears. Whisper Small remains unusable at ten speakers in every measured configuration; the
+cap of two engines and the memory guard keep it from consuming the machine for a gain it cannot deliver.
 
 ## Caveats
 

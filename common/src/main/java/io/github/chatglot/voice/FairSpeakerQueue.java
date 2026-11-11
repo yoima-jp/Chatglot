@@ -75,6 +75,35 @@ final class FairSpeakerQueue<T> {
         return new Offer<>(true, dropped);
     }
 
+    /**
+     * Puts an item that was already dispatched back at the front of its speaker's queue, keeping
+     * that speaker's order and its place ahead of newer utterances.
+     *
+     * <p>A full queue makes room exactly as {@link #offer} does, by dropping the oldest waiting item
+     * of the longest queue: the returned item is a retry of speech that was already accepted, so it
+     * must not be lost to a backlog of older work. The queue stays bounded either way, and the
+     * caller reports the evicted item.
+     */
+    synchronized Offer<T> requeueFront(String speakerKey, T item) {
+        if (closed) {
+            return new Offer<>(false, null);
+        }
+        T dropped = null;
+        if (waitingCount() >= capacity) {
+            String victim = speakerWithMostWaiting();
+            if (victim != null) {
+                ArrayDeque<T> queue = waiting.get(victim);
+                dropped = queue.pollFirst();
+                if (queue.isEmpty()) {
+                    waiting.remove(victim);
+                }
+            }
+        }
+        waiting.computeIfAbsent(speakerKey, ignored -> new ArrayDeque<>()).addFirst(item);
+        notifyAll();
+        return new Offer<>(true, dropped);
+    }
+
     /** Dispatches the next item without blocking, or returns what expired while waiting. */
     synchronized Poll<T> pollNow() {
         List<T> expiredItems = new ArrayList<>(0);

@@ -194,6 +194,11 @@ public final class ChatglotClientCommands {
                 status.localModelInstalled() ? yes : no,
                 localEngineStatus(status.localSpeechStatus())
             ));
+            ChatOutput.post(Component.translatable(
+                "chatglot.command.voice.status.recognition.slots",
+                status.localLoadedSlots(),
+                status.localMaxSlots()
+            ));
         } else {
             ChatOutput.post(Component.translatable(
                 "chatglot.command.voice.status.recognition.api",
@@ -227,6 +232,10 @@ public final class ChatglotClientCommands {
             status.staleBeforeTranslation(),
             status.translationQueueFull(),
             status.engineRejected()
+        ));
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.rate_limited",
+            status.rateLimited()
         ));
         return 1;
     }

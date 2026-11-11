@@ -77,6 +77,8 @@ public class ChatglotConfig {
     public boolean voiceCaptionsEnabled = false;
     public String voiceRecognitionProvider = "local";
     public String voiceLocalModelId = "whisper-base";
+    // Local recognizer slots to run at once: 0 selects the automatic rule, otherwise 1-4.
+    public int voiceLocalMaxEngines = 0;
     public String voiceSpeechLanguage = "auto";
     public String voiceApiBaseUrl = VOICE_API_DEFAULT_BASE_URL;
     public String voiceApiKey = "";
@@ -147,6 +149,7 @@ public class ChatglotConfig {
         copy.voiceCaptionsEnabled = voiceCaptionsEnabled;
         copy.voiceRecognitionProvider = voiceRecognitionProvider;
         copy.voiceLocalModelId = voiceLocalModelId;
+        copy.voiceLocalMaxEngines = voiceLocalMaxEngines;
         copy.voiceSpeechLanguage = voiceSpeechLanguage;
         copy.voiceApiBaseUrl = voiceApiBaseUrl;
         copy.voiceApiKey = voiceApiKey;
@@ -217,6 +220,7 @@ public class ChatglotConfig {
         voiceCaptionsEnabled = other.voiceCaptionsEnabled;
         voiceRecognitionProvider = other.voiceRecognitionProvider;
         voiceLocalModelId = other.voiceLocalModelId;
+        voiceLocalMaxEngines = other.voiceLocalMaxEngines;
         voiceSpeechLanguage = other.voiceSpeechLanguage;
         voiceApiBaseUrl = other.voiceApiBaseUrl;
         voiceApiKey = other.voiceApiKey;
@@ -415,6 +419,8 @@ public class ChatglotConfig {
         } else {
             voiceLocalModelId = voiceLocalModelId.trim();
         }
+        // 0 keeps the automatic rule; an explicit pool size is limited to the supported range.
+        voiceLocalMaxEngines = Math.clamp(voiceLocalMaxEngines, 0, 4);
         if (voiceSpeechLanguage == null || voiceSpeechLanguage.isBlank()) {
             voiceSpeechLanguage = "auto";
         }

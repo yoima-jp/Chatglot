@@ -20,6 +20,13 @@ import org.slf4j.LoggerFactory;
 
 public final class ChatTranslationService {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/TranslationService");
+    /**
+     * Voice captions arrive from up to ten speakers at once. They get their own lane so the chat
+     * path's {@code maxConcurrentTranslations} default of one cannot serialise them; eight
+     * concurrent requests keep a busy server close to real time without opening one connection per
+     * speaker. The chat path keeps using {@code maxConcurrentTranslations}.
+     */
+    private static final int VOICE_TRANSLATION_PARALLELISM = 8;
 
     private final ChatglotConfigManager configManager;
     private final TranslationProviderRegistry providerRegistry;
@@ -30,6 +37,7 @@ public final class ChatTranslationService {
     private final ConcurrentHashMap<TranslationKey, CompletableFuture<TranslationResult>> inFlight = new ConcurrentHashMap<>();
     private final Object executorLock = new Object();
     private ExecutorService executor;
+    private ExecutorService voiceExecutor;
     private int executorParallelism;
 
     public ChatTranslationService(
@@ -84,7 +92,19 @@ public final class ChatTranslationService {
         String sourceLanguageHint,
         boolean automatic
     ) {
-        return translate(text, targetLanguage, sourceLanguageHint, automatic, true);
+        return translate(text, targetLanguage, sourceLanguageHint, automatic, true, Lane.CHAT);
+    }
+
+    /**
+     * Translates a voice caption transcript on the voice lane. Cache and in-flight dedup are shared
+     * with the chat path, so identical text is still translated once.
+     */
+    public CompletableFuture<TranslationResult> translateVoice(
+        String text,
+        String targetLanguage,
+        String sourceLanguageHint
+    ) {
+        return translate(text, targetLanguage, sourceLanguageHint, true, true, Lane.VOICE);
     }
 
     public CompletableFuture<TranslationResult> translateWithoutCache(
@@ -93,7 +113,7 @@ public final class ChatTranslationService {
         String sourceLanguageHint,
         boolean automatic
     ) {
-        return translate(text, targetLanguage, sourceLanguageHint, automatic, false);
+        return translate(text, targetLanguage, sourceLanguageHint, automatic, false, Lane.CHAT);
     }
 
     private CompletableFuture<TranslationResult> translate(
@@ -101,7 +121,8 @@ public final class ChatTranslationService {
         String targetLanguage,
         String sourceLanguageHint,
         boolean automatic,
-        boolean useCache
+        boolean useCache,
+        Lane lane
     ) {
         ChatglotConfig config = configManager.get();
         config.sanitize();
@@ -184,7 +205,9 @@ public final class ChatTranslationService {
         }
 
         TranslationRequest request = new TranslationRequest(text, resolvedTargetLanguage, resolvedSourceHint, automatic);
-        ExecutorService currentExecutor = ensureExecutor(settings.maxConcurrentTranslations);
+        ExecutorService currentExecutor = lane == Lane.VOICE
+            ? ensureVoiceExecutor()
+            : ensureExecutor(settings.maxConcurrentTranslations);
         try {
             currentExecutor.execute(() -> executeTranslation(
                 key, created, cacheKey, provider, request, config, settings, providerId, useCache
@@ -344,6 +367,10 @@ public final class ChatTranslationService {
                 executor = null;
                 executorParallelism = 0;
             }
+            if (voiceExecutor != null) {
+                voiceExecutor.shutdownNow();
+                voiceExecutor = null;
+            }
         }
         translationCache.shutdown();
     }
@@ -359,9 +386,20 @@ public final class ChatTranslationService {
                 executor.shutdown();
             }
 
-            executor = Executors.newFixedThreadPool(normalizedParallelism, new ChatglotThreadFactory());
+            executor = Executors.newFixedThreadPool(normalizedParallelism, new ChatglotThreadFactory("chatglot-translator-"));
             executorParallelism = normalizedParallelism;
             return executor;
+        }
+    }
+
+    private ExecutorService ensureVoiceExecutor() {
+        synchronized (executorLock) {
+            if (voiceExecutor == null) {
+                voiceExecutor = Executors.newFixedThreadPool(
+                    VOICE_TRANSLATION_PARALLELISM, new ChatglotThreadFactory("chatglot-voice-translator-")
+                );
+            }
+            return voiceExecutor;
         }
     }
 
@@ -435,12 +473,23 @@ public final class ChatTranslationService {
     // in-flight provider call that still uses the previous settings.
     private record TranslationKey(TranslationCache.Key cacheKey, ChatglotConfig config) { }
 
+    /** Which executor a request runs on: the chat path or the voice caption lane. */
+    private enum Lane {
+        CHAT,
+        VOICE
+    }
+
     private static final class ChatglotThreadFactory implements ThreadFactory {
+        private final String namePrefix;
         private final AtomicInteger threadCounter = new AtomicInteger(0);
+
+        private ChatglotThreadFactory(String namePrefix) {
+            this.namePrefix = namePrefix;
+        }
 
         @Override
         public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable, "chatglot-translator-" + threadCounter.incrementAndGet());
+            Thread thread = new Thread(runnable, namePrefix + threadCounter.incrementAndGet());
             thread.setDaemon(true);
             thread.setUncaughtExceptionHandler((t, e) -> LOGGER.error("Uncaught async translation error", e));
             return thread;

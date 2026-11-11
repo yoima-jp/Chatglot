@@ -12,8 +12,8 @@ import org.slf4j.LoggerFactory;
  * its items.
  *
  * <p>The worker count is fixed at construction, but the number of items allowed to run at once is
- * adjustable because the recognition provider decides it: the local engine is serial, while the
- * API providers tolerate a few parallel requests.
+ * adjustable because the recognition provider decides it: the local pool runs one decode per loaded
+ * engine slot, while the API providers run one request per speaker up to a global ceiling.
  *
  * <p>{@link #invalidate()} cancels the stage. It drops the queues and interrupts every worker, so
  * a request that is already on the network is abandoned instead of holding a slot for a caption
@@ -54,6 +54,11 @@ final class VoiceWorkScheduler<T> implements AutoCloseable {
 
     FairSpeakerQueue.Offer<T> submit(String speakerKey, T item) {
         return queue.offer(speakerKey, item);
+    }
+
+    /** Returns a dispatched item to the front of its speaker's queue; see {@link FairSpeakerQueue}. */
+    FairSpeakerQueue.Offer<T> requeueFront(String speakerKey, T item) {
+        return queue.requeueFront(speakerKey, item);
     }
 
     void setParallelism(int parallelism) {

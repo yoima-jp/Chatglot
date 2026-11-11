@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
@@ -983,12 +984,23 @@ public final class VoiceCaptionService implements AutoCloseable {
         // The shared request owns the slot from here on: it is released when that request settles,
         // which invalidation now forces by cancelling the voice lane instead of waiting for the
         // abandoned request to time out.
-        future.whenComplete((result, error) -> translationSlots.release());
+        AtomicBoolean slotReleased = new AtomicBoolean();
+        Runnable releaseSlot = () -> {
+            if (slotReleased.compareAndSet(false, true)) {
+                translationSlots.release();
+            }
+        };
+        future.whenComplete((result, error) -> releaseSlot.run());
         TranslationResult translated;
         try {
             translated = future.get();
         } catch (InterruptedException error) {
-            // Invalidation cancelled this stage; cancelVoiceTranslations() released the slot.
+            // Invalidation cancelled this stage. A voice-only request was completed by
+            // cancelVoiceTranslations(), which already released the slot through whenComplete. A
+            // request a chat caller joined keeps running for that caller, so the voice stage gives
+            // its slot back here instead of holding it until the chat translation settles; the
+            // flag keeps the release to exactly once whichever path runs first.
+            releaseSlot.run();
             Thread.currentThread().interrupt();
             return;
         } catch (ExecutionException error) {

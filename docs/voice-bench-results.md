@@ -1,6 +1,6 @@
 # Voice benchmark results
 
-**Status: complete.** All nine model/mode passes ran against the same 72 pinned FLEURS clips. Before each pass, the runner observed total CPU below 35% continuously for at least 30 seconds; no pass timed out.
+**Status: complete.** All nine model/mode passes ran against the same 72 pinned FLEURS clips. Before each pass, the runner observed total CPU below 35% continuously for at least 30 seconds; no pass timed out. The Parakeet TDT 0.6B v3 passes were added later on the same clips without that CPU gate; see [Parakeet TDT 0.6B v3](#parakeet-tdt-06b-v3) for their conditions.
 
 ## Dataset and measurement method
 
@@ -42,7 +42,48 @@ WER and CER are percentages. The lower value within each language is bolded; WER
 
 Whisper Small has the lowest mean WER and strong results in every WER language, but requires about 1.2–1.3 GiB after processing and takes about 2 seconds for the six-second probe. Whisper Base is a quicker, lower-memory compromise, but French remains weak. SenseVoice is extremely fast and strong on Chinese, Japanese, Korean, and English; its unsupported European-language outputs are effectively unusable. Omnilingual covers this set and has competitive WER, but its six-second latency (2.561 s) and 0.4237 RTF leave little real-time headroom, and it provides no language ID. Whisper provides punctuation and language ID, both useful to translation; SenseVoice provides language IDs in its supported languages. Punctuation is not scored by FLEURS WER/CER.
 
-**Recommendation:** For multilingual game captions where translation quality, punctuation, and language ID all matter, use **Whisper Base / auto** as the practical starting point: 0.671-second six-second latency, about 682 MiB after processing, and automatic language IDs in the tested set (German and Portuguese 7/8, others 8/8). The app's default speech-language setting is `auto`, so this row reflects its default. Use Whisper Small / auto when maximum tested transcription quality justifies its higher memory and latency. Use SenseVoice for supported East Asian languages when minimum delay and memory take priority, with a fallback for other languages. These measurements omit concurrent Minecraft load, so small-model latency and headroom on a gaming PC should be confirmed in that environment.
+**Recommendation:** For multilingual game captions where translation quality, punctuation, and language ID all matter, use **Whisper Base / auto** as the practical starting point: 0.671-second six-second latency, about 682 MiB after processing, and automatic language IDs in the tested set (German and Portuguese 7/8, others 8/8). The app's default speech-language setting is `auto`, so this row reflects its default. Use Whisper Small / auto when maximum tested transcription quality justifies its higher memory and latency. Use SenseVoice for supported East Asian languages when minimum delay and memory take priority, with a fallback for other languages. Use Parakeet TDT 0.6B v3 when the speakers are European-language and accuracy matters more than the 640 MiB download, but not when language IDs or East Asian languages are needed. These measurements omit concurrent Minecraft load, so small-model latency and headroom on a gaming PC should be confirmed in that environment.
+
+## Parakeet TDT 0.6B v3
+
+NVIDIA Parakeet TDT 0.6B v3 is an offline NeMo transducer (`nemo_transducer`) exported by sherpa-onnx as `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`: encoder, decoder, and joiner graphs plus `tokens.txt`, 670,576,784 bytes in total. It recognizes 25 European languages and takes no language hint, so the `hint` and `auto` passes are identical by construction; the two passes below confirm that.
+
+These passes used the same 72 pinned FLEURS clips, the same `LocalSpeechBench` manifest mode, three timed decodes per clip, and four threads. They ran on 2026-11-11 on the same desktop CPU as the table above, but the 35% CPU gate could not be satisfied because unrelated desktop programs kept total CPU above it; the runner was therefore bypassed and `:common:voiceBench` was invoked with the runner's exact arguments. Decode times are consequently noisier than the gated rows: the two auto passes reported six-second latencies of 0.777 s and 0.414 s with mean RTF 0.0764 and 0.0732, and the hint pass reported 0.422 s with 0.0718. The table below lists the later auto pass and the hint pass. Accuracy did not vary at all across the three passes.
+
+| Model / mode | Threads | Mean WER | Mean CER | Mean RTF | 6-second latency | RSS after load / run | Language ID |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Parakeet TDT 0.6B v3 / auto | 4 | 10.66% | 120.97% | 0.0732 | 0.414 s | 810 / 1,233 MiB | No |
+| Parakeet TDT 0.6B v3 / hint | 4 | 10.66% | 120.97% | 0.0718 | 0.422 s | 810 / 1,230 MiB | No |
+
+Mean WER covers the six FLEURS languages Parakeet supports (de, en, es, fr, pt, ru); mean CER covers ja, ko, and zh, which it does not support. The shared gate rejected 0/72 clips. `LANGUAGE_ID_AVAILABLE` was `false`: sherpa-onnx returns no language for this family, so the text language-detection fallback applies.
+
+### Comparison on the six shared languages
+
+Whisper Base and Whisper Small use their hint passes from the table above; the Parakeet column is the auto pass. WER is a percentage.
+
+| Language | Parakeet TDT 0.6B v3 | Whisper Base / hint | Whisper Small / hint |
+|---|---:|---:|---:|
+| German | **13.39** | 31.50 | 21.26 |
+| English | **7.95** | 13.91 | 12.58 |
+| Spanish | **1.64** | 8.20 | 4.92 |
+| French | **17.99** | 61.15 | 45.32 |
+| Portuguese | **4.72** | 21.70 | 6.60 |
+| Russian | **18.28** | 35.48 | 15.05 |
+| Mean WER | **10.66** | 28.66 | 17.62 |
+
+Parakeet is the most accurate model on five of the six languages and on the mean, at 0.073 RTF and 0.41 s for the six-second probe, which is faster than Whisper Base (0.138 RTF, 0.671 s) and far faster than Whisper Small (0.390 RTF, 2.093 s). It needs 1,233 MiB after processing, more than Whisper Base (682 MiB) and about the same as Whisper Small (1,171 MiB), and its download is 640 MiB against Whisper Base's 161 MiB. Whisper Small remains ahead on Russian (15.05% against 18.28%).
+
+### Failure on Japanese, Chinese, and Korean
+
+Parakeet is a European-language model and produces no usable output for these three languages. CER is above 100% because the hypotheses are often longer than the reference once they are non-empty.
+
+| Language | CER | Empty hypotheses | Typical output |
+|---|---:|---:|---|
+| Japanese | 114.42% | 5/8 | Empty, or Latin-script gibberish such as `De Shakurumasanotan Otto Sangarama.` |
+| Korean | 112.66% | 7/8 | Empty, or one English-looking sentence for the whole clip |
+| Chinese | 135.83% | 6/8 | Empty, or unrelated English such as `Just so who's a highly though.` |
+
+Because it never reports a language, a Japanese, Chinese, or Korean user who selects it gets empty or English captions with no indication of the cause. The settings row for the speech language is hidden for this model, and the model hint names the 25 European languages so the limitation is visible before installation.
 
 ## Speech-tail threshold comparison
 

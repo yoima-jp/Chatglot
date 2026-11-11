@@ -55,9 +55,22 @@ import java.util.function.Consumer;
 public final class ChatglotModDeckConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(ChatglotModDeckConfig.class);
 
+    // Every language the bundled Whisper encoders accept as a hint, read from the
+    // all_language_codes metadata of their ONNX encoders (99 codes, identical in Tiny/Base/Small).
+    // "yue" is absent from that table, but LocalSpeechEngine maps it to "zh", so it stays
+    // selectable for SenseVoice and for API providers that accept it.
+    // Order: Auto first, then the languages this mod has always offered in their existing order so
+    // saved settings keep their position, then the rest alphabetically by English display name.
+    // The option ids are shared by every locale, so the tail is sorted by the en_us label.
     private static final List<String> VOICE_SPEECH_LANGUAGES = List.of(
         "auto", "en", "ja", "zh", "ko", "yue", "es", "fr", "de", "pt", "ru", "it",
-        "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi"
+        "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi",
+        "af", "sq", "am", "hy", "as", "az", "ba", "eu", "be", "bn", "bs", "br", "bg", "my",
+        "ca", "hr", "cs", "et", "fo", "gl", "ka", "el", "gu", "ht", "ha", "haw", "he", "hu",
+        "is", "jw", "kn", "kk", "km", "lo", "la", "lv", "ln", "lt", "lb", "mk", "mg", "ms",
+        "ml", "mt", "mi", "mr", "mn", "ne", "nn", "oc", "ps", "fa", "pa", "ro", "sa", "sr",
+        "sn", "sd", "si", "sk", "sl", "so", "su", "sw", "tl", "tg", "ta", "tt", "te", "bo",
+        "tk", "ur", "uz", "cy", "yi", "yo"
     );
     private static final List<String> SENSE_VOICE_SPEECH_LANGUAGES = List.of("auto", "zh", "en", "ja", "ko", "yue");
 
@@ -853,7 +866,12 @@ function jsonResponse(data) {
             apiProvider,
             ConfigRequirement.all(
                 localProvider,
-                ConfigRequirement.not(ConfigRequirement.isValue(voiceLocalModelId, "omnilingual-300m"))
+                // Omnilingual CTC and NeMo transducers expose no language-hint input in
+                // sherpa-onnx, so the row would have no effect for them.
+                ConfigRequirement.not(ConfigRequirement.any(
+                    ConfigRequirement.isValue(voiceLocalModelId, "omnilingual-300m"),
+                    ConfigRequirement.isValue(voiceLocalModelId, "parakeet-tdt-0.6b-v3")
+                ))
             )
         );
         ConfigRequirement modelInstalled = () -> {
@@ -1173,6 +1191,7 @@ function jsonResponse(data) {
             case "whisper-small" -> "Whisper Small";
             case "sense-voice-small" -> "SenseVoice Small";
             case "omnilingual-300m" -> "Omnilingual 300M";
+            case "parakeet-tdt-0.6b-v3" -> "Parakeet TDT 0.6B";
             default -> model.displayName().replaceFirst("\\s*\\([^)]*\\)$", "");
         };
         return ConfigText.literal(shortName);

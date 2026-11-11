@@ -49,7 +49,8 @@ $runs = @(
     @{ Model = 'whisper-small'; Mode = 'auto'; Threads = 4 },
     @{ Model = 'sense-voice-small'; Mode = 'hint'; Threads = 2 },
     @{ Model = 'sense-voice-small'; Mode = 'auto'; Threads = 2 },
-    @{ Model = 'omnilingual-300m'; Mode = 'auto'; Threads = 4 }
+    @{ Model = 'omnilingual-300m'; Mode = 'auto'; Threads = 4 },
+    @{ Model = 'parakeet-tdt-0.6b-v3'; Mode = 'auto'; Threads = 4 }
 )
 
 if ([string]::IsNullOrWhiteSpace($ResumeAfter)) {
@@ -110,7 +111,7 @@ try {
         }
         [System.IO.File]::AppendAllText($statusPath, "PASS`t$label" + [Environment]::NewLine, [System.Text.UTF8Encoding]::new())
     }
-    [System.IO.File]::AppendAllText($statusPath, "COMPLETE`tAll nine model/mode passes finished" + [Environment]::NewLine, [System.Text.UTF8Encoding]::new())
+    [System.IO.File]::AppendAllText($statusPath, "COMPLETE`tAll model/mode passes finished" + [Environment]::NewLine, [System.Text.UTF8Encoding]::new())
 } finally {
     Pop-Location
 }

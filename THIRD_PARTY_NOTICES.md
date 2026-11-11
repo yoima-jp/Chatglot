@@ -26,6 +26,13 @@ each file URL is pinned to a Hugging Face revision and checked against its SHA-2
   the model.
 - Omnilingual ASR CTC 300M INT8 uses Meta Omnilingual ASR weights and is licensed
   under [Apache-2.0](https://github.com/facebookresearch/omnilingual-asr/blob/main/LICENSE).
+- Parakeet TDT 0.6B v3 INT8 is NVIDIA's
+  [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) NeMo
+  transducer, exported to ONNX by the sherpa-onnx project as
+  `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`. The weights are licensed under
+  [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), so attribution to
+  NVIDIA is required when using or redistributing the model; NVIDIA does not
+  endorse this package. The export code is Apache-2.0.
 
 No Sipher source code or model assets were copied. The project was consulted as a
 reference only. No Silero VAD model is bundled.

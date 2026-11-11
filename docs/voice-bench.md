@@ -18,7 +18,7 @@ Each selected source WAV is encoded at 48 kHz mono with FFmpeg `libopus` using a
 
 ## Run the catalog
 
-The runner waits until overall CPU use stays below 35% continuously for 30 seconds before each model/mode timing pass. Each wait gives up after 45 minutes; on timeout it stops and writes the model/mode and timeout to `results/run-status.txt`. Whisper Tiny, Base, and Small plus SenseVoice Small run with both language hints and automatic detection. Omnilingual has no hint option. Whisper Small and Omnilingual use four threads; the other models use two.
+The runner waits until overall CPU use stays below 35% continuously for 30 seconds before each model/mode timing pass. Each wait gives up after 45 minutes; on timeout it stops and writes the model/mode and timeout to `results/run-status.txt`. Whisper Tiny, Base, and Small plus SenseVoice Small run with both language hints and automatic detection. Omnilingual and Parakeet have no hint option. Whisper Small, Omnilingual, and Parakeet use four threads; the other models use two.
 
 ```powershell
 $data = Join-Path $env:TEMP 'chatglot-voice-bench-fleurs-rerun'
@@ -29,4 +29,4 @@ If a CPU wait times out, resume after the last completed model/mode label record
 
 Each input's WER/CER is scored even if the production gate rejects it (as an empty hypothesis), and the rejected count is printed separately per language. RTF is the mean of each accepted clip's fastest of three decodes, divided by its trimmed duration. The six-second latency is the median of three wall-clock decodes on a six-second English input assembled from accepted, normalized FLEURS audio; model loading is excluded. SenseVoice output tags are removed before scoring. Model installation/download time is excluded from model load time. On Windows, RSS is the Java process working set.
 
-`fetch_models.py` reads pinned files and SHA-256 values from `LocalSpeechModelCatalog.java` and writes model weights under the selected temp directory. For a local Omnilingual directory, `config.json` distinguishes it from SenseVoice, which shares the same ONNX and token filenames.
+`fetch_models.py` reads pinned files and SHA-256 values from `LocalSpeechModelCatalog.java` and writes model weights under the selected temp directory. For a local Omnilingual directory, `config.json` distinguishes it from SenseVoice, which shares the same ONNX and token filenames; a directory that also contains a `joiner` graph is loaded as a NeMo transducer, as in the Parakeet package.

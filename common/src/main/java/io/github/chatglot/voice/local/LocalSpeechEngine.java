@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineStream;
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -294,6 +295,18 @@ public final class LocalSpeechEngine implements AutoCloseable {
                     .build();
                 modelBuilder.setOmnilingual(omnilingual);
             }
+            case NEMO_TRANSDUCER -> {
+                // NeMo transducers take no language hint: OfflineTransducerModelConfig has no
+                // language field, and Parakeet identifies the language internally. sherpa-onnx
+                // reports no language ID for this family either, so the transcript language stays
+                // null and the caller's text language detection applies.
+                OfflineTransducerModelConfig transducer = OfflineTransducerModelConfig.builder()
+                    .setEncoder(modelDirectory.resolve(modelSpec.encoderFile()).toString())
+                    .setDecoder(modelDirectory.resolve(modelSpec.decoderFile()).toString())
+                    .setJoiner(modelDirectory.resolve(modelSpec.joinerFile()).toString())
+                    .build();
+                modelBuilder.setTransducer(transducer).setModelType("nemo_transducer");
+            }
         }
         FeatureConfig feature = FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(80).build();
         return OfflineRecognizerConfig.builder()
@@ -310,6 +323,11 @@ public final class LocalSpeechEngine implements AutoCloseable {
                 requireFile(modelSpec.decoderFile());
             }
             case SENSE_VOICE, OMNILINGUAL_CTC -> requireFile(modelSpec.modelFile());
+            case NEMO_TRANSDUCER -> {
+                requireFile(modelSpec.encoderFile());
+                requireFile(modelSpec.decoderFile());
+                requireFile(modelSpec.joinerFile());
+            }
         }
     }
 
@@ -349,10 +367,15 @@ public final class LocalSpeechEngine implements AutoCloseable {
 
     private static String whisperLanguage(String hint) {
         String language = primaryLanguage(hint);
+        if (language.equals("auto")) {
+            // The settings dropdown stores "auto"; Whisper expects an empty language to detect.
+            return "";
+        }
         if (language.equals("jp")) {
             return "ja";
         }
         if (language.equals("yue")) {
+            // The bundled Whisper encoders have no yue token, so Cantonese falls back to Chinese.
             return "zh";
         }
         return language;

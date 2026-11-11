@@ -65,23 +65,91 @@ class AudioSegmenterTest {
     }
 
     @Test
-    void startsANewUtteranceAtTheMaximumLength() {
+    void cutsAtTheQuietestFrameWhenTheHardCapIsReached() {
         AudioSegmenter segmenter = new AudioSegmenter();
         VoiceSpeaker speaker = speaker("channel-c");
         long start = 3_000_000_000L;
         List<VoiceUtterance> completed = List.of();
-        for (int frame = 0; frame < 751; frame++) {
+        for (int frame = 0; frame < 500; frame++) {
             completed = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
         }
-        assertEquals(1, completed.size());
-        assertTrue(completed.getFirst().pcm16kMono().length >= 79_000);
+        assertTrue(completed.isEmpty());
 
-        List<VoiceUtterance> finalSegment = List.of();
-        for (int frame = 751; frame < 800; frame++) {
-            finalSegment = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
+        completed = segmenter.accept(frame(speaker, toneFrame(500), start + 500 * FRAME_NANOS, 500));
+
+        assertEquals(1, completed.size());
+        VoiceUtterance capped = completed.getFirst();
+        // The cut lands on the quietest 20 ms frame of the last second, not on the cap itself.
+        long cutNanos = capped.lastFrameNanos();
+        assertTrue(cutNanos >= start + 449 * FRAME_NANOS);
+        assertTrue(cutNanos <= start + 498 * FRAME_NANOS);
+        assertTrue(capped.pcm16kMono().length >= 143_000);
+        assertTrue(capped.pcm16kMono().length <= 160_000);
+
+        List<VoiceUtterance> tail = List.of();
+        for (int frame = 501; frame < 520; frame++) {
+            tail = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
         }
-        assertEquals(1, segmenter.accept(frame(speaker, new short[0], start + 800 * FRAME_NANOS, 800)).size());
-        assertTrue(finalSegment.isEmpty());
+        assertTrue(tail.isEmpty());
+        List<VoiceUtterance> flushed = segmenter.accept(frame(speaker, new short[0], start + 520 * FRAME_NANOS, 520));
+        assertEquals(1, flushed.size());
+        assertEquals(speaker.channelId(), flushed.getFirst().speaker().channelId());
+    }
+
+    @Test
+    void splitsAtTheFirstPauseAfterFiveSeconds() {
+        AudioSegmenter segmenter = new AudioSegmenter();
+        VoiceSpeaker speaker = speaker("channel-e");
+        long start = 5_000_000_000L;
+        List<VoiceUtterance> completed = List.of();
+        // 5.2 s of speech followed by a low-energy run: the run reaches 250 ms while the buffer
+        // already holds more than 5 s, so the cut lands in the middle of that run.
+        for (int frame = 0; frame < 273; frame++) {
+            short[] pcm = frame < 260 ? toneFrame(frame) : quietFrame();
+            completed = segmenter.accept(frame(speaker, pcm, start + frame * FRAME_NANOS, frame));
+        }
+
+        assertEquals(1, completed.size());
+        VoiceUtterance first = completed.getFirst();
+        assertEquals(speaker.channelId(), first.speaker().channelId());
+        // Frame 266 starts the cut, so frame 265 is the last packet that contributed to it.
+        assertEquals(start + 265 * FRAME_NANOS, first.lastFrameNanos());
+        assertTrue(first.pcm16kMono().length >= 82_000);
+        assertTrue(first.pcm16kMono().length <= 85_500);
+
+        List<VoiceUtterance> tail = List.of();
+        for (int frame = 273; frame < 300; frame++) {
+            tail = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
+        }
+        assertTrue(tail.isEmpty());
+        List<VoiceUtterance> flushed = segmenter.accept(frame(speaker, new short[0], start + 300 * FRAME_NANOS, 300));
+        assertEquals(1, flushed.size());
+        VoiceUtterance second = flushed.getFirst();
+        assertEquals(speaker.channelId(), second.speaker().channelId());
+        assertTrue(second.pcm16kMono().length >= 8_000);
+        assertTrue(second.pcm16kMono().length <= 10_000);
+    }
+
+    @Test
+    void keepsPausesInsideUtterancesShorterThanFiveSeconds() {
+        AudioSegmenter segmenter = new AudioSegmenter();
+        VoiceSpeaker speaker = speaker("channel-f");
+        long start = 6_000_000_000L;
+        List<VoiceUtterance> completed = List.of();
+        for (int frame = 0; frame < 200; frame++) {
+            completed = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
+        }
+        // A 640 ms low-energy run that ends before the buffer holds 5 s must not split anything.
+        for (int frame = 200; frame < 232; frame++) {
+            completed = segmenter.accept(frame(speaker, quietFrame(), start + frame * FRAME_NANOS, frame));
+        }
+        for (int frame = 232; frame < 260; frame++) {
+            completed = segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
+        }
+        assertTrue(completed.isEmpty());
+
+        List<VoiceUtterance> flushed = segmenter.accept(frame(speaker, new short[0], start + 260 * FRAME_NANOS, 260));
+        assertEquals(1, flushed.size());
     }
 
     @Test
@@ -117,6 +185,15 @@ class AudioSegmenterTest {
             double time = (absoluteStart + index) / 48_000.0;
             double envelope = 0.35 + 0.65 * Math.abs(Math.sin(2.0 * Math.PI * 3.5 * time));
             pcm[index] = (short) Math.round(5_000 * envelope * Math.sin(2.0 * Math.PI * 440 * time));
+        }
+        return pcm;
+    }
+
+    /** Background level of an open microphone: audible, but far below any speech level. */
+    private static short[] quietFrame() {
+        short[] pcm = new short[960];
+        for (int index = 0; index < pcm.length; index++) {
+            pcm[index] = (short) Math.round(20 * Math.sin(2.0 * Math.PI * 220 * index / 48_000.0));
         }
         return pcm;
     }

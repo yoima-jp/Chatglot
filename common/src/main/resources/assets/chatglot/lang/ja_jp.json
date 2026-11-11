@@ -302,6 +302,9 @@
   "chatglot.config.voice.local_model.download_failed": "モデルをインストールできませんでした: %s",
   "chatglot.config.voice.local_model.delete_complete": "%sを削除しました。",
   "chatglot.config.voice.local_model.delete_failed": "モデルを削除できませんでした: %s",
+  "chatglot.config.voice.max_engines": "同時に認識する数",
+  "chatglot.config.voice.max_engines.auto": "自動",
+  "chatglot.config.voice.max_engines.hint": "増やすほどメモリとCPUを使います。",
   "chatglot.config.voice.speech_language": "音声の言語",
   "chatglot.config.voice.speech_language.auto": "自動判定",
   "chatglot.config.voice.speech_language.en": "英語 (en)",
@@ -451,9 +454,11 @@
   "chatglot.command.voice.status.feature": "ボイス字幕: %s",
   "chatglot.command.voice.status.svc": "Simple Voice Chat: 検出 %s · 公開API互換 %s · 接続 %s",
   "chatglot.command.voice.status.recognition.local": "音声認識: %s · %s · インストール済み %s · エンジン %s",
+  "chatglot.command.voice.status.recognition.slots": "ローカルエンジン: %s / %s 読み込み済み",
   "chatglot.command.voice.status.recognition.api": "音声認識: %s · %s · モデル %s",
   "chatglot.command.voice.status.translation": "文字起こしの翻訳: %s",
   "chatglot.command.voice.status.gate": "音声: ゲート通過 %s / 却下 %s · ミュートのフレーム %s · 範囲外のフレーム %s",
   "chatglot.command.voice.status.processing": "処理: 認識 %s · 翻訳 %s · 破棄したフレーム %s",
-  "chatglot.command.voice.status.drops": "発話の破棄: 合計 %s · 認識キューの満杯 %s · 認識前の期限切れ %s · 翻訳前の期限切れ %s · 翻訳キューの満杯 %s · エンジン拒否 %s"
+  "chatglot.command.voice.status.drops": "発話の破棄: 合計 %s · 認識キューの満杯 %s · 認識前の期限切れ %s · 翻訳前の期限切れ %s · 翻訳キューの満杯 %s · エンジン拒否 %s",
+  "chatglot.command.voice.status.rate_limited": "レート制限による再試行: %s"
 }

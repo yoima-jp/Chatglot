@@ -11,12 +11,13 @@ import io.github.chatglot.voice.segment.AudioSegmenter;
 import io.github.chatglot.voice.stt.GeminiSpeechRecognizer;
 import io.github.chatglot.voice.stt.LocalSpeechRecognizer;
 import io.github.chatglot.voice.stt.OpenAiCompatibleSpeechRecognizer;
+import io.github.chatglot.voice.stt.RecognitionRateLimit;
 import io.github.chatglot.voice.stt.SpeechRecognitionException;
 import io.github.chatglot.voice.stt.SpeechRecognitionResult;
 import io.github.chatglot.voice.stt.SpeechRecognizer;
 import io.github.chatglot.voice.stt.VoiceRecognitionSettings;
 import io.github.chatglot.voice.stt.WaveAudio;
-import io.github.chatglot.voice.local.LocalSpeechEngine;
+import io.github.chatglot.voice.local.LocalSpeechEnginePool;
 import io.github.chatglot.voice.local.LocalSpeechModelCatalog;
 import io.github.chatglot.voice.segment.RmsSpeechActivityDetector;
 import io.github.chatglot.voice.local.LocalSpeechModelInstaller;
@@ -24,6 +25,7 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -48,18 +50,23 @@ import org.slf4j.LoggerFactory;
 public final class VoiceCaptionService implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/VoiceCaptions");
     private static final int INGRESS_QUEUE_CAPACITY = 512;
-    // A backlog of this many waiting utterances already covers several overlapping speakers; beyond
-    // it the audio is too old to be worth showing, so the longest speaker queue is trimmed instead.
-    private static final int RECOGNITION_QUEUE_CAPACITY = 8;
-    private static final int LANGUAGE_QUEUE_CAPACITY = 8;
-    private static final int TRANSLATION_QUEUE_CAPACITY = 8;
-    // API recognition is network bound, so a few speakers can be transcribed at the same time.
-    private static final int MAX_API_RECOGNITION_PARALLELISM = 3;
-    // Submissions into the shared ChatTranslationService; the service keeps its own concurrency.
-    private static final int MAX_VOICE_TRANSLATIONS_IN_FLIGHT = 4;
+    // Ten speakers talking at once already offer more utterances than the pipeline can show, so the
+    // waiting room has to hold a full round of speakers: at 8 the queue dropped fresh speech before
+    // the staleness valve could ever apply. 32 is four rounds of ten speakers.
+    private static final int RECOGNITION_QUEUE_CAPACITY = 32;
+    private static final int LANGUAGE_QUEUE_CAPACITY = 32;
+    private static final int TRANSLATION_QUEUE_CAPACITY = 32;
+    // API recognition is network bound: one request per speaker, with a ceiling that stops a large
+    // server from opening an unbounded number of connections to the same endpoint.
+    private static final int MAX_API_RECOGNITION_PARALLELISM = 16;
+    // Submissions into the shared ChatTranslationService voice lane; the service keeps its own concurrency.
+    private static final int MAX_VOICE_TRANSLATIONS_IN_FLIGHT = 8;
     // Speech older than this is no longer useful: the speaker has moved on and the caption would
-    // appear long after the words were spoken.
-    private static final long STALE_UTTERANCE_NANOS = TimeUnit.SECONDS.toNanos(8);
+    // appear long after the words were spoken. It is only an overload safety valve now, because the
+    // queues above and the elastic local pool keep normal play well inside it.
+    private static final long STALE_UTTERANCE_NANOS = TimeUnit.SECONDS.toNanos(5);
+    // How often a worker re-checks a provider pause while holding an utterance for its speaker.
+    private static final long RATE_LIMIT_POLL_MILLIS = 100L;
     private static final int MAX_RECORDING_COUNT = 250;
     private static final long MAX_RECORDING_BYTES = 256L * 1024 * 1024;
     private static final DateTimeFormatter RECORDING_TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.ROOT);
@@ -90,6 +97,8 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final AtomicLong staleBeforeTranslationCount = new AtomicLong();
     private final AtomicLong translationQueueFullCount = new AtomicLong();
     private final AtomicLong engineRejectedCount = new AtomicLong();
+    // Utterances held back or put back because a transcription provider answered 429/503.
+    private final AtomicLong rateLimitedCount = new AtomicLong();
     private final AtomicReference<Session> invalidatedSession = new AtomicReference<>();
     private final AudioSegmenter segmenter;
     private final VoiceWorkScheduler<RecognitionTask> recognitionScheduler;
@@ -99,6 +108,8 @@ public final class VoiceCaptionService implements AutoCloseable {
     // request itself, so an invalidated generation cannot stack new submissions on top of the
     // requests it abandoned.
     private final Semaphore translationSlots = new Semaphore(MAX_VOICE_TRANSLATIONS_IN_FLIGHT);
+    // Provider-wide pause after a transcription endpoint answered 429/503.
+    private final RecognitionRateLimit recognitionRateLimit = new RecognitionRateLimit();
     // Config callbacks run on the game thread, so installed-model checks, native startup, and release are dispatched here.
     private final java.util.concurrent.ExecutorService localEngineLifecycleExecutor;
     private final Thread segmentThread;
@@ -106,9 +117,10 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final Object localModelManagementLock = new Object();
     private final AtomicReference<String> localUnavailableNoticeModelId = new AtomicReference<>("");
     private volatile Session session;
-    private volatile LocalSpeechEngine localSpeechEngine;
+    private volatile LocalSpeechEnginePool localSpeechEnginePool;
     private volatile String localSpeechEngineModelId = "";
     private volatile String requestedLocalSpeechModelId = "";
+    private volatile int localSpeechMaxEngines;
     private volatile String localSpeechStartFailureModelId = "";
     private volatile String localSpeechStartFailureReason = "";
     private volatile String installingLocalSpeechModelId = "";
@@ -139,8 +151,8 @@ public final class VoiceCaptionService implements AutoCloseable {
             gateAcceptedCount::addAndGet,
             gateRejectedCount::addAndGet
         );
-        // Local recognition is serial because LocalSpeechEngine is single threaded and re-applies its
-        // config for every decode; the parallelism is raised for the API providers in configure().
+        // Recognition runs one decode per loaded local engine slot, or one request per speaker up to
+        // the API ceiling; configure() and the pool's slot-count callback set the effective value.
         recognitionScheduler = new VoiceWorkScheduler<>(
             "chatglot-voice-recognition", MAX_API_RECOGNITION_PARALLELISM, 1,
             RECOGNITION_QUEUE_CAPACITY,
@@ -190,6 +202,9 @@ public final class VoiceCaptionService implements AutoCloseable {
             return;
         }
         Snapshot nextSnapshot = Snapshot.from(config, resolvedTargetLanguage);
+        // The pool size is not part of the session identity: raising or lowering it must not throw
+        // away captions that are already on screen.
+        applyLocalMaxEngines(config.voiceLocalMaxEngines);
         requestLocalSpeechEngine(nextSnapshot);
         Session previous = session;
         boolean localModelInstalled = nextSnapshot.enabled
@@ -209,7 +224,9 @@ public final class VoiceCaptionService implements AutoCloseable {
         session = next;
         invalidatedSession.set(null);
         recognitionScheduler.setParallelism(
-            "local".equals(nextSnapshot.recognitionSettings.provider()) ? 1 : MAX_API_RECOGNITION_PARALLELISM
+            "local".equals(nextSnapshot.recognitionSettings.provider())
+                ? localRecognitionParallelism()
+                : MAX_API_RECOGNITION_PARALLELISM
         );
         clearPendingWork();
         if (!nextSnapshot.enabled) {
@@ -250,6 +267,7 @@ public final class VoiceCaptionService implements AutoCloseable {
             case "gemini" -> config.voiceGeminiModel;
             default -> "";
         };
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
         return new VoiceDiagnostics(
             config.enabled && config.voiceCaptionsEnabled,
             voiceChatDetected,
@@ -262,6 +280,8 @@ public final class VoiceCaptionService implements AutoCloseable {
             apiBaseUrl,
             apiModel,
             config.provider,
+            pool == null ? 0 : pool.loadedSlots(),
+            pool == null ? 0 : pool.maxSlots(),
             gateAcceptedCount.get(),
             gateRejectedCount.get(),
             mutedFrameCount.get(),
@@ -274,7 +294,8 @@ public final class VoiceCaptionService implements AutoCloseable {
             staleBeforeRecognitionCount.get(),
             staleBeforeTranslationCount.get(),
             translationQueueFullCount.get(),
-            engineRejectedCount.get()
+            engineRejectedCount.get(),
+            rateLimitedCount.get()
         );
     }
 
@@ -392,20 +413,20 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (!localSpeechModelInstaller.isInstalled(modelId)) {
             return new LocalSpeechStatus(LocalModelState.NOT_INSTALLED, "", 0);
         }
-        LocalSpeechEngine engine = localSpeechEngine;
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
         if (modelId.equals(requestedLocalSpeechModelId)) {
-            if (engine == null || !modelId.equals(localSpeechEngineModelId)) {
+            if (pool == null || !modelId.equals(localSpeechEngineModelId)) {
                 if (modelId.equals(localSpeechStartFailureModelId)) {
                     return new LocalSpeechStatus(LocalModelState.UNAVAILABLE, localSpeechStartFailureReason, 0);
                 }
                 return new LocalSpeechStatus(LocalModelState.LOADING, "", 0);
             }
-            return switch (engine.state()) {
+            return switch (pool.state()) {
                 case STARTING -> new LocalSpeechStatus(LocalModelState.LOADING, "", 0);
                 case AVAILABLE -> new LocalSpeechStatus(LocalModelState.READY, "", 0);
                 case UNAVAILABLE -> new LocalSpeechStatus(
                     LocalModelState.UNAVAILABLE,
-                    engine.unavailableReason() == null ? "unknown native engine failure" : engine.unavailableReason(),
+                    pool.unavailableReason() == null ? "unknown native engine failure" : pool.unavailableReason(),
                     0
                 );
                 case CLOSING, CLOSED -> new LocalSpeechStatus(LocalModelState.INSTALLED, "", 0);
@@ -457,7 +478,7 @@ public final class VoiceCaptionService implements AutoCloseable {
                     requestedLocalSpeechModelId = "";
                     localUnavailableNoticeModelId.set("");
                     localSpeechStartFailureModelId = "";
-                    closeLocalSpeechEngine();
+                    closeLocalSpeechEnginePool();
                 }
                 synchronized (localModelManagementLock) {
                     localSpeechModelInstaller.delete(modelId);
@@ -509,6 +530,8 @@ public final class VoiceCaptionService implements AutoCloseable {
         String apiBaseUrl,
         String apiModel,
         String translationProvider,
+        int localLoadedSlots,
+        int localMaxSlots,
         long gateAccepted,
         long gateRejected,
         long mutedFrames,
@@ -521,7 +544,8 @@ public final class VoiceCaptionService implements AutoCloseable {
         long staleBeforeRecognition,
         long staleBeforeTranslation,
         long translationQueueFull,
-        long engineRejected
+        long engineRejected,
+        long rateLimited
     ) {
     }
 
@@ -547,10 +571,10 @@ public final class VoiceCaptionService implements AutoCloseable {
         translationScheduler.close();
         requestedLocalSpeechModelId = "";
         try {
-            localEngineLifecycleExecutor.execute(this::closeLocalSpeechEngine);
+            localEngineLifecycleExecutor.execute(this::closeLocalSpeechEnginePool);
             localEngineLifecycleExecutor.shutdown();
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
-            closeLocalSpeechEngine();
+            closeLocalSpeechEnginePool();
         }
         try {
             segmentThread.join(1_000);
@@ -634,13 +658,40 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (offer.dropped() != null) {
             recordUtteranceDrop(recognitionQueueFullCount);
         }
+        signalLocalGrowthIfWaiting();
     }
 
     /**
-     * Stage 1: speech to text. Runs on a recognition worker; the local engine is limited to one
-     * worker, while the API providers may run several speakers at once.
+     * Tells the pool that utterances are queued behind its slots. The recognition stage runs one
+     * decode per loaded slot, so waiting work never reaches the pool on its own: the backlog is the
+     * only signal that the pool is too small for the speakers that are talking.
+     */
+    private void signalLocalGrowthIfWaiting() {
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
+        Session current = session;
+        if (pool == null || current == null || !"local".equals(current.snapshot.recognitionSettings.provider())) {
+            return;
+        }
+        // The count is reported even when it is zero: the pool replays the last backlog once a
+        // loading slot becomes available, and a stale non-zero value would grow it for nothing.
+        pool.growForWaitingWork(recognitionScheduler.waitingCount());
+    }
+
+    /**
+     * Stage 1: speech to text. Runs on a recognition worker; the local pool decodes one utterance
+     * per loaded engine slot, while the API providers run one request per speaker up to the ceiling.
      */
     private void runRecognition(RecognitionTask task) {
+        try {
+            runRecognitionTask(task);
+        } finally {
+            // A finished decode frees a slot, but the queue may still hold a backlog that one round
+            // cannot drain; re-check before the pool settles on its current size.
+            signalLocalGrowthIfWaiting();
+        }
+    }
+
+    private void runRecognitionTask(RecognitionTask task) {
         Session requestedSession = task.session();
         VoiceUtterance utterance = task.utterance();
         if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
@@ -650,6 +701,11 @@ public final class VoiceCaptionService implements AutoCloseable {
         // before a provider call starts.
         if (isStale(utterance)) {
             recordUtteranceDrop(staleBeforeRecognitionCount);
+            return;
+        }
+        // A provider that just answered 429/503 must not receive another request before its
+        // Retry-After has passed; waiting here keeps the speaker's place in the queue.
+        if (!awaitProviderRecovery(requestedSession, utterance)) {
             return;
         }
         try {
@@ -681,6 +737,9 @@ public final class VoiceCaptionService implements AutoCloseable {
             }
             finalizeTranscript(requestedSession, utterance, text, sourceLanguage);
         } catch (SpeechRecognitionException error) {
+            if (retryAfterRateLimit(requestedSession, utterance, error.translationFailure())) {
+                return;
+            }
             if (isCurrent(requestedSession)) {
                 notices.add(new VoiceCaptionNotice(
                     VoiceCaptionNotice.Kind.RECOGNITION_FAILED,
@@ -702,6 +761,71 @@ public final class VoiceCaptionService implements AutoCloseable {
         }
     }
 
+    /**
+     * Holds the utterance while its provider is paused after a rate limit. Returns false when the
+     * utterance went stale or the session was invalidated, so the caller stops without a request.
+     */
+    private boolean awaitProviderRecovery(Session requestedSession, VoiceUtterance utterance) {
+        String provider = requestedSession.snapshot.recognitionSettings.provider();
+        long remaining = recognitionRateLimit.remainingMillis(provider);
+        if (remaining <= 0) {
+            return true;
+        }
+        rateLimitedCount.incrementAndGet();
+        while (remaining > 0) {
+            if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            if (isStale(utterance)) {
+                recordUtteranceDrop(staleBeforeRecognitionCount);
+                return false;
+            }
+            try {
+                Thread.sleep(Math.min(remaining, RATE_LIMIT_POLL_MILLIS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            remaining = recognitionRateLimit.remainingMillis(provider);
+        }
+        return isCurrent(requestedSession) && !Thread.currentThread().isInterrupted();
+    }
+
+    /**
+     * Turns a 429/503 transcription response into a provider-wide pause and puts the utterance back
+     * at the front of its speaker queue, so it is retried after the pause instead of being lost.
+     * Returns false for every other recognition failure.
+     */
+    private boolean retryAfterRateLimit(
+        Session requestedSession,
+        VoiceUtterance utterance,
+        TranslationException failure
+    ) {
+        Duration pause = RecognitionRateLimit.pauseFor(failure);
+        if (pause == null) {
+            return false;
+        }
+        recognitionRateLimit.pause(requestedSession.snapshot.recognitionSettings.provider(), pause);
+        rateLimitedCount.incrementAndGet();
+        LOGGER.debug("Voice recognition was rate limited; pausing submissions for {} ms", pause.toMillis());
+        if (!isCurrent(requestedSession)) {
+            return true;
+        }
+        if (isStale(utterance)) {
+            recordUtteranceDrop(staleBeforeRecognitionCount);
+            return true;
+        }
+        FairSpeakerQueue.Offer<RecognitionTask> requeued = recognitionScheduler.requeueFront(
+            VoiceCaptionStore.speakerKey(utterance.speaker()),
+            new RecognitionTask(requestedSession, utterance)
+        );
+        if (!requeued.accepted() || requeued.dropped() != null) {
+            // The retry itself was lost (queue closed) or the queue made room by evicting older work.
+            recordUtteranceDrop(recognitionQueueFullCount);
+        }
+        return true;
+    }
+
     private void scheduleLanguageDetection(Session requestedSession, VoiceUtterance utterance, String text) {
         FairSpeakerQueue.Offer<LanguageTask> offer = languageScheduler.submit(
             VoiceCaptionStore.speakerKey(utterance.speaker()),
@@ -710,8 +834,13 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (offer.dropped() != null) {
             // The language hint is only an optimization: keep the evicted utterance's transcript
             // instead of losing its caption, and let the translation stage work without a source
-            // language. The evicted task can belong to a different speaker than this one.
+            // language. The evicted task can belong to a different speaker than this one, and it
+            // may have expired while it waited, so the staleness valve applies before it is shown.
             LanguageTask evicted = offer.dropped();
+            if (isStale(evicted.utterance())) {
+                recordUtteranceDrop(staleBeforeRecognitionCount);
+                return;
+            }
             LOGGER.debug("Voice caption language detection queue dropped an utterance; keeping its transcript");
             finalizeTranscript(evicted.session(), evicted.utterance(), evicted.text(), "");
         }
@@ -819,8 +948,10 @@ public final class VoiceCaptionService implements AutoCloseable {
         }
         CompletableFuture<TranslationResult> future;
         try {
-            future = translationService.translate(
-                task.text(), requestedSession.snapshot.targetLanguage, task.sourceLanguage(), true
+            // The voice lane has its own concurrency, so ten speakers are not serialised behind the
+            // chat path's maxConcurrentTranslations pool.
+            future = translationService.translateVoice(
+                task.text(), requestedSession.snapshot.targetLanguage, task.sourceLanguage()
             );
         } catch (RuntimeException error) {
             translationSlots.release();
@@ -1026,7 +1157,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         VoiceRecognitionSettings settings = snapshot.recognitionSettings;
         return switch (settings.provider()) {
             case "local" -> snapshot.enabled && localSpeechModelInstaller.isInstalled(snapshot.localModelId)
-                ? new LocalSpeechRecognizer(() -> localSpeechEngineFor(snapshot.localModelId))
+                ? new LocalSpeechRecognizer(() -> localSpeechEnginePoolFor(snapshot.localModelId))
                 : null;
             case "openai_compatible" -> new OpenAiCompatibleSpeechRecognizer(settings);
             case "gemini" -> new GeminiSpeechRecognizer(settings);
@@ -1057,9 +1188,9 @@ public final class VoiceCaptionService implements AutoCloseable {
         localSpeechStartFailureReason = "";
         try {
             localEngineLifecycleExecutor.execute(() -> {
-                LocalSpeechEngine current = localSpeechEngine;
+                LocalSpeechEnginePool current = localSpeechEnginePool;
                 if (current != null && !requestedModelId.equals(localSpeechEngineModelId)) {
-                    closeLocalSpeechEngine();
+                    closeLocalSpeechEnginePool();
                     current = null;
                 }
                 if (requestedModelId.isBlank() || stopped || !requestedModelId.equals(requestedLocalSpeechModelId)) {
@@ -1075,15 +1206,20 @@ public final class VoiceCaptionService implements AutoCloseable {
                 try {
                     LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(requestedModelId)
                         .orElseThrow(() -> new IllegalArgumentException("Unknown local speech model: " + requestedModelId));
-                    LocalSpeechEngine engine = LocalSpeechEngine.start(
-                        localSpeechModelInstaller.modelDirectory(requestedModelId), model, ignored -> recordUtteranceDrop(engineRejectedCount)
+                    LocalSpeechEnginePool pool = new LocalSpeechEnginePool(
+                        localSpeechModelInstaller.modelDirectory(requestedModelId),
+                        model,
+                        localSpeechMaxEngines,
+                        ignored -> recordUtteranceDrop(engineRejectedCount),
+                        this::onLocalSlotCountChanged
                     );
                     if (stopped || !requestedModelId.equals(requestedLocalSpeechModelId)) {
-                        engine.close();
+                        pool.close();
                         return;
                     }
                     localSpeechEngineModelId = requestedModelId;
-                    localSpeechEngine = engine;
+                    localSpeechEnginePool = pool;
+                    onLocalSlotCountChanged(pool.loadedSlots());
                 } catch (LinkageError | RuntimeException failure) {
                     localSpeechStartFailureModelId = requestedModelId;
                     localSpeechStartFailureReason = failure.getMessage() == null
@@ -1092,15 +1228,39 @@ public final class VoiceCaptionService implements AutoCloseable {
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
-            // Shutdown owns any already loaded engine and no new model should start after it.
+            // Shutdown owns any already loaded pool and no new model should start after it.
         }
     }
 
-    private LocalSpeechEngine localSpeechEngineFor(String modelId) {
-        LocalSpeechEngine engine = localSpeechEngine;
+    private LocalSpeechEnginePool localSpeechEnginePoolFor(String modelId) {
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
         return modelId.equals(requestedLocalSpeechModelId) && modelId.equals(localSpeechEngineModelId)
-            ? engine
+            ? pool
             : null;
+    }
+
+    /**
+     * Keeps the recognition stage in step with the pool: the number of loaded slots is the number
+     * of decodes that may run at once, and the per-speaker rule still caps each speaker at one.
+     */
+    private void onLocalSlotCountChanged(int loadedSlots) {
+        Session current = session;
+        if (current != null && "local".equals(current.snapshot.recognitionSettings.provider())) {
+            recognitionScheduler.setParallelism(Math.max(1, loadedSlots));
+        }
+    }
+
+    private int localRecognitionParallelism() {
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
+        return Math.max(1, pool == null ? 1 : pool.loadedSlots());
+    }
+
+    private void applyLocalMaxEngines(int configuredMaxEngines) {
+        localSpeechMaxEngines = configuredMaxEngines;
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
+        if (pool != null) {
+            pool.setMaxSlots(configuredMaxEngines);
+        }
     }
 
     private void notifyLocalEngineUnavailable(Session current) {
@@ -1126,12 +1286,13 @@ public final class VoiceCaptionService implements AutoCloseable {
         notices.add(new VoiceCaptionNotice(VoiceCaptionNotice.Kind.RECOGNITION_FAILED, "local", failure));
     }
 
-    private void closeLocalSpeechEngine() {
-        LocalSpeechEngine engine = localSpeechEngine;
-        localSpeechEngine = null;
+    private void closeLocalSpeechEnginePool() {
+        LocalSpeechEnginePool pool = localSpeechEnginePool;
+        localSpeechEnginePool = null;
         localSpeechEngineModelId = "";
-        if (engine != null) {
-            engine.close();
+        if (pool != null) {
+            // Closes every slot, including one whose model is still loading.
+            pool.close();
         }
     }
 

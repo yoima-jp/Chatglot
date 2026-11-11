@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class VoiceCaptionDeadlineTest {
-    private static final long STALE_NANOS = TimeUnit.SECONDS.toNanos(8);
+    private static final long STALE_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     @Test
     void staleDeadlineIsMeasuredFromTheLastReceivedFrame() {

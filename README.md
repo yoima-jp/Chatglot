@@ -77,7 +77,7 @@ The table uses each model's automatic-language mode where available. Download si
 | Whisper Small | ~375 MB | Multilingual; nine benchmark languages | 2.09 s / 0.390; 1,171 MiB | Best tested Whisper accuracy, with higher memory use and latency. |
 | SenseVoice Small | ~240 MB | Chinese, English, Japanese, Korean, Cantonese | 0.28 s / 0.048; 578 MiB | Very fast for supported languages; its results on the other tested languages were poor. |
 | Omnilingual 300M | ~328 MB | 1,600+ languages | 2.56 s / 0.424; 844 MiB | Broad coverage, but slower and without language IDs or punctuation. |
-| Parakeet TDT 0.6B v3 | ~640 MB | 25 European languages | 0.41 s / 0.073; 1,233 MiB | Most accurate on the six tested European languages; no language ID and no Japanese, Chinese, or Korean. |
+| Parakeet TDT 0.6B v3 | ~671 MB | 25 European languages | 0.41 s / 0.073; 1,233 MiB | Most accurate on the six tested European languages; no language ID and no Japanese, Chinese, or Korean. |
 
 These are FLEURS results using eight clips per language after a simulated Simple Voice Chat Opus encode/decode, measured on a desktop CPU. They were not measured under Minecraft load; see the [full benchmark results](docs/voice-bench-results.md).
 

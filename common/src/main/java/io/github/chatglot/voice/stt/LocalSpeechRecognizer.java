@@ -1,5 +1,6 @@
 package io.github.chatglot.voice.stt;
 
+import io.github.chatglot.voice.VoiceCaptionService;
 import io.github.chatglot.voice.VoiceUtterance;
 import io.github.chatglot.voice.local.LocalSpeechEnginePool;
 import io.github.chatglot.voice.local.LocalTranscript;
@@ -31,7 +32,14 @@ public final class LocalSpeechRecognizer implements SpeechRecognizer {
         } else {
             languageHint = languageHint.trim();
         }
-        LocalTranscript transcript = pool.transcribe(utterance.pcm16kMono(), languageHint);
+        LocalTranscript transcript = pool.transcribe(
+            utterance.pcm16kMono(), languageHint, VoiceCaptionService.staleDeadlineNanos(utterance)
+        );
+        if (transcript == null) {
+            // The pool gave up instead of decoding because the utterance had already outlived its
+            // deadline while it waited for a slot.
+            return SpeechRecognitionResult.expired();
+        }
         return new SpeechRecognitionResult(transcript.text(), transcript.language());
     }
 }

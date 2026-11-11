@@ -459,6 +459,6 @@
   "chatglot.command.voice.status.translation": "文字起こしの翻訳: %s",
   "chatglot.command.voice.status.gate": "音声: ゲート通過 %s / 却下 %s · ミュートのフレーム %s · 範囲外のフレーム %s",
   "chatglot.command.voice.status.processing": "処理: 認識 %s · 翻訳 %s · 破棄したフレーム %s",
-  "chatglot.command.voice.status.drops": "発話の破棄: 合計 %s · 認識キューの満杯 %s · 認識前の期限切れ %s · 翻訳前の期限切れ %s · 翻訳キューの満杯 %s · エンジン拒否 %s",
+  "chatglot.command.voice.status.drops": "発話の破棄: 合計 %s · 認識キューの満杯 %s · 認識前の期限切れ %s · 翻訳前の期限切れ %s · 翻訳キューの満杯 %s · エンジン拒否 %s · 新しい発言に追い越された %s",
   "chatglot.command.voice.status.rate_limited": "レート制限による再試行: %s"
 }

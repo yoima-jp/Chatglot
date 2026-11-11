@@ -42,6 +42,64 @@ class FairSpeakerQueueTest {
     }
 
     @Test
+    void keepsTheRotationWhenTheSpeakerServedLastRunsOutOfItems() {
+        FairSpeakerQueue<String> queue = new FairSpeakerQueue<>(8, null);
+        queue.setParallelism(1);
+        queue.offer("alex", "alex-1");
+        queue.offer("alex", "alex-2");
+        queue.offer("alex", "alex-3");
+        queue.offer("steve", "steve-1");
+        queue.offer("kate", "kate-1");
+
+        // Remembering only the speaker served last restarts the scan at Alex as soon as Steve's
+        // queue empties, which produced A, B, A, C, A instead of A, B, C, A, A.
+        assertEquals(List.of("alex-1", "steve-1", "kate-1", "alex-2", "alex-3"), drain(queue, 5));
+    }
+
+    @Test
+    void aSpeakerThatEmptiesAndRejoinsWaitsForItsNextTurn() {
+        FairSpeakerQueue<String> queue = new FairSpeakerQueue<>(8, null);
+        queue.setParallelism(1);
+        queue.offer("alex", "alex-1");
+        queue.offer("alex", "alex-2");
+        queue.offer("steve", "steve-1");
+
+        FairSpeakerQueue.Entry<String> alex = queue.pollNow().entry();
+        assertEquals("alex-1", alex.item());
+        queue.complete(alex);
+        FairSpeakerQueue.Entry<String> steve = queue.pollNow().entry();
+        assertEquals("steve-1", steve.item());
+        queue.complete(steve);
+
+        // Steve's queue emptied, so he rejoins at the end of the rotation behind Alex's turn.
+        queue.offer("steve", "steve-2");
+        assertEquals(List.of("alex-2", "steve-2"), drain(queue, 2));
+    }
+
+    @Test
+    void aSpeakerSkippedAsInFlightDoesNotJumpAheadOfTheNextSpeaker() {
+        FairSpeakerQueue<String> queue = new FairSpeakerQueue<>(8, null);
+        queue.setParallelism(2);
+        queue.offer("alex", "alex-1");
+        queue.offer("alex", "alex-2");
+        // Alex is served first and keeps a waiting item, so the cursor wraps back to his position.
+        FairSpeakerQueue.Entry<String> alex = queue.pollNow().entry();
+        assertEquals("alex-1", alex.item());
+        // Steve and Kate join the end of the rotation while Alex still owns his slot.
+        queue.offer("steve", "steve-1");
+        queue.offer("kate", "kate-1");
+
+        // The scan skips the in-flight Alex and serves Steve, whose queue then empties.
+        FairSpeakerQueue.Entry<String> steve = queue.pollNow().entry();
+        assertEquals("steve-1", steve.item());
+        queue.complete(steve);
+        queue.complete(alex);
+
+        // Kate follows Steve in the rotation, so she comes before Alex's second utterance.
+        assertEquals(List.of("kate-1", "alex-2"), drain(queue, 2));
+    }
+
+    @Test
     void dropsTheOldestWaitingItemOfTheBusiestSpeakerWhenFull() {
         FairSpeakerQueue<String> queue = new FairSpeakerQueue<>(3, null);
         queue.offer("alex", "alex-1");

@@ -59,6 +59,11 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
     private static final long MAINTENANCE_PERIOD_MILLIS = 2_000L;
     /** Waiters re-check a loading or finishing slot this often; there is no per-slot callback. */
     private static final long ACQUIRE_POLL_MILLIS = 200L;
+    /**
+     * Marks a call that has no deadline. It is not a {@link System#nanoTime()} value, so the
+     * deadline arithmetic must test for it instead of comparing against it.
+     */
+    private static final long NO_DEADLINE = Long.MIN_VALUE;
 
     /** One recognizer slot; the production implementation wraps a {@link LocalSpeechEngine}. */
     interface Slot extends AutoCloseable {
@@ -153,12 +158,33 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
 
     /** Decodes on whichever slot frees first, growing the pool when every slot is busy. */
     public LocalTranscript transcribe(short[] samples, String languageHint) {
+        return transcribe(samples, languageHint, NO_DEADLINE);
+    }
+
+    /**
+     * Decodes on whichever slot frees first, unless {@code deadlineNanos} passes first.
+     *
+     * <p>The deadline is checked here and not only in the caller because the wait for a loading
+     * model, or for a slot whose decode outlived an invalidation, can last longer than the audio is
+     * worth: the pool must neither start a decode the listener has already moved past nor keep the
+     * caller parked on it.
+     *
+     * @param deadlineNanos monotonic ({@link System#nanoTime()}) deadline of the utterance
+     * @return the transcript, an empty transcript when the pool could not serve the utterance at
+     *     all, or {@code null} when the deadline passed before the decode started
+     */
+    public LocalTranscript transcribe(short[] samples, String languageHint, long deadlineNanos) {
         Objects.requireNonNull(samples, "samples");
-        Entry entry = acquire();
-        if (entry == null) {
-            return new LocalTranscript("", null);
+        Acquired acquired = acquire(deadlineNanos);
+        if (acquired.entry() == null) {
+            return acquired.expired() ? null : new LocalTranscript("", null);
         }
+        Entry entry = acquired.entry();
         try {
+            // A slot can free up exactly at the deadline; the decode is not worth starting then.
+            if (hasExpired(deadlineNanos)) {
+                return null;
+            }
             return entry.slot.transcribe(samples, languageHint);
         } finally {
             release(entry);
@@ -347,19 +373,23 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
         return freeMemoryBytes >= 2 * modelBytes + MEMORY_HEADROOM_BYTES;
     }
 
-    private Entry acquire() {
+    private Acquired acquire(long deadlineNanos) {
         synchronized (lock) {
             while (!closed) {
+                long remainingNanos = remainingNanos(deadlineNanos);
+                if (remainingNanos <= 0) {
+                    return Acquired.EXPIRED;
+                }
                 Entry idle = idleEntry();
                 if (idle != null) {
                     idle.inUse = true;
                     idle.lastUsedNanos = System.nanoTime();
-                    return idle;
+                    return new Acquired(idle, false);
                 }
                 if (!hasUsableSlot()) {
                     // Every slot failed to load: report an empty transcript instead of parking a
                     // recognition worker forever. The status already reports the native failure.
-                    return null;
+                    return Acquired.UNAVAILABLE;
                 }
                 // Every loaded slot is busy and an utterance is waiting: this is the moment to grow.
                 // A slot that is still loading is not busy, so wait for it instead of loading another.
@@ -367,14 +397,32 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
                     requestGrowth();
                 }
                 try {
-                    lock.wait(ACQUIRE_POLL_MILLIS);
+                    // Never sleep past the deadline: the caller is waiting for an answer, not for
+                    // the next poll.
+                    long waitMillis = Math.min(
+                        ACQUIRE_POLL_MILLIS, TimeUnit.NANOSECONDS.toMillis(remainingNanos)
+                    );
+                    lock.wait(Math.max(1L, waitMillis));
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    return null;
+                    return Acquired.UNAVAILABLE;
                 }
             }
-            return null;
+            return Acquired.UNAVAILABLE;
         }
+    }
+
+    /**
+     * Time left before the deadline, or {@link Long#MAX_VALUE} when there is none. The no-deadline
+     * case is handled separately because {@link System#nanoTime()} may be negative: subtracting it
+     * from a sentinel maximum would overflow and look like an expired deadline.
+     */
+    private static long remainingNanos(long deadlineNanos) {
+        return deadlineNanos == NO_DEADLINE ? Long.MAX_VALUE : deadlineNanos - System.nanoTime();
+    }
+
+    private static boolean hasExpired(long deadlineNanos) {
+        return deadlineNanos != NO_DEADLINE && System.nanoTime() >= deadlineNanos;
     }
 
     private boolean hasUsableSlot() {
@@ -550,6 +598,16 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
             LOGGER.debug("Free physical memory is not available on this platform", unavailable);
         }
         return -1L;
+    }
+
+    /**
+     * Outcome of waiting for a slot: the slot to decode on, or nothing together with the reason.
+     * {@code expired} separates "the utterance's deadline passed" from "the pool cannot serve it",
+     * so the caller can report the first as stale instead of as an empty transcript.
+     */
+    private record Acquired(Entry entry, boolean expired) {
+        private static final Acquired EXPIRED = new Acquired(null, true);
+        private static final Acquired UNAVAILABLE = new Acquired(null, false);
     }
 
     private static final class Entry {

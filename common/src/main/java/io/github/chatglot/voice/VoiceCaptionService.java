@@ -97,6 +97,8 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final AtomicLong staleBeforeTranslationCount = new AtomicLong();
     private final AtomicLong translationQueueFullCount = new AtomicLong();
     private final AtomicLong engineRejectedCount = new AtomicLong();
+    // Utterances whose transcript arrived after a newer caption of the same speaker was stored.
+    private final AtomicLong supersededByNewerCount = new AtomicLong();
     // Utterances held back or put back because a transcription provider answered 429/503.
     private final AtomicLong rateLimitedCount = new AtomicLong();
     private final AtomicReference<Session> invalidatedSession = new AtomicReference<>();
@@ -106,7 +108,7 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final VoiceWorkScheduler<TranslationTask> translationScheduler;
     // Submission slots into the shared ChatTranslationService. A slot is released by the shared
     // request itself, so an invalidated generation cannot stack new submissions on top of the
-    // requests it abandoned.
+    // requests it abandoned; invalidateStages() cancels those requests to free the slots at once.
     private final Semaphore translationSlots = new Semaphore(MAX_VOICE_TRANSLATIONS_IN_FLIGHT);
     // Provider-wide pause after a transcription endpoint answered 429/503.
     private final RecognitionRateLimit recognitionRateLimit = new RecognitionRateLimit();
@@ -295,6 +297,7 @@ public final class VoiceCaptionService implements AutoCloseable {
             staleBeforeTranslationCount.get(),
             translationQueueFullCount.get(),
             engineRejectedCount.get(),
+            supersededByNewerCount.get(),
             rateLimitedCount.get()
         );
     }
@@ -545,6 +548,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         long staleBeforeTranslation,
         long translationQueueFull,
         long engineRejected,
+        long supersededByNewer,
         long rateLimited
     ) {
     }
@@ -717,6 +721,11 @@ public final class VoiceCaptionService implements AutoCloseable {
             }
             SpeechRecognitionResult result = requestedSession.recognizer.recognize(utterance);
             if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+                return;
+            }
+            if (result.stale()) {
+                // The local pool refused to decode audio that had already outlived its deadline.
+                recordUtteranceDrop(staleBeforeRecognitionCount);
                 return;
             }
             String text = result.text() == null ? "" : result.text().trim();
@@ -928,6 +937,9 @@ public final class VoiceCaptionService implements AutoCloseable {
      */
     private void runTranslation(TranslationTask task) {
         Session requestedSession = task.session();
+        // Captured before the validity check, so an invalidation that lands after this point makes
+        // the token stale and the request is refused instead of registering for a dead generation.
+        long voiceToken = translationService.voiceLaneToken();
         if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
             return;
         }
@@ -960,7 +972,7 @@ public final class VoiceCaptionService implements AutoCloseable {
             // The voice lane has its own concurrency, so ten speakers are not serialised behind the
             // chat path's maxConcurrentTranslations pool.
             future = translationService.translateVoice(
-                task.text(), requestedSession.snapshot.targetLanguage, task.sourceLanguage()
+                task.text(), requestedSession.snapshot.targetLanguage, task.sourceLanguage(), voiceToken
             );
         } catch (RuntimeException error) {
             translationSlots.release();
@@ -969,16 +981,18 @@ public final class VoiceCaptionService implements AutoCloseable {
             return;
         }
         // The shared request owns the slot from here on: it is released when that request settles,
-        // even when this stage was invalidated and stopped waiting for the result.
+        // which invalidation now forces by cancelling the voice lane instead of waiting for the
+        // abandoned request to time out.
         future.whenComplete((result, error) -> translationSlots.release());
         TranslationResult translated;
         try {
             translated = future.get();
         } catch (InterruptedException error) {
-            // Invalidation cancelled this stage. The shared request keeps running and keeps its slot.
+            // Invalidation cancelled this stage; cancelVoiceTranslations() released the slot.
             Thread.currentThread().interrupt();
             return;
         } catch (ExecutionException error) {
+            // A cancelled request fails with the cancellation, which is not a caption failure.
             if (!isCurrent(requestedSession)) {
                 return;
             }
@@ -1018,9 +1032,16 @@ public final class VoiceCaptionService implements AutoCloseable {
         String sourceLanguage,
         VoiceCaption.State state
     ) {
-        return isCurrent(requestedSession)
-            ? captionStore.add(utterance, text, sourceLanguage, state)
-            : null;
+        if (!isCurrent(requestedSession)) {
+            return null;
+        }
+        VoiceCaption caption = captionStore.add(utterance, text, sourceLanguage, state);
+        if (caption == null) {
+            // The store only returns null for the ordering rule, so this null is the discard that
+            // must be counted; an invalidated session returned above without reaching the store.
+            recordUtteranceDrop(supersededByNewerCount);
+        }
+        return caption;
     }
 
     private synchronized void completeIfCurrent(
@@ -1053,7 +1074,16 @@ public final class VoiceCaptionService implements AutoCloseable {
      * that the listener has already moved past.
      */
     static boolean isStaleUtterance(VoiceUtterance utterance, long nowNanos) {
-        return nowNanos - utterance.lastFrameNanos() > STALE_UTTERANCE_NANOS;
+        return nowNanos > staleDeadlineNanos(utterance);
+    }
+
+    /**
+     * Monotonic ({@link System#nanoTime()}) deadline of an utterance. The local pool checks it while
+     * it waits for a slot, so a model that is still loading cannot spend a decode on audio that the
+     * service would discard anyway.
+     */
+    public static long staleDeadlineNanos(VoiceUtterance utterance) {
+        return utterance.lastFrameNanos() + STALE_UTTERANCE_NANOS;
     }
 
     /** A translation is pointless once the caption it belongs to has finished its display time. */
@@ -1154,6 +1184,11 @@ public final class VoiceCaptionService implements AutoCloseable {
         recognitionScheduler.invalidate();
         languageScheduler.invalidate();
         translationScheduler.invalidate();
+        // Interrupting the translation workers only abandons their results: the shared requests keep
+        // running on the voice lane and keep their submission slots, so eight slow translations
+        // would block the captions of the next generation until they time out. Cancelling them frees
+        // the lane and the slots now; requests a chat caller joined are left alone.
+        translationService.cancelVoiceTranslations();
     }
 
     private boolean isCurrent(Session requestedSession) {

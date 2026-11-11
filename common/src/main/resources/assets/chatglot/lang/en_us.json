@@ -459,6 +459,6 @@
   "chatglot.command.voice.status.translation": "Transcript translation: %s",
   "chatglot.command.voice.status.gate": "Audio: gate accepted %s / rejected %s · muted frames %s · out-of-range frames %s",
   "chatglot.command.voice.status.processing": "Processing: recognized %s · translated %s · dropped frames %s",
-  "chatglot.command.voice.status.drops": "Utterance drops: total %s · recognition queue full %s · stale before recognition %s · stale before translation %s · translation queue full %s · engine rejected %s",
+  "chatglot.command.voice.status.drops": "Utterance drops: total %s · recognition queue full %s · stale before recognition %s · stale before translation %s · translation queue full %s · engine rejected %s · superseded by newer %s",
   "chatglot.command.voice.status.rate_limited": "Rate-limited retries: %s"
 }

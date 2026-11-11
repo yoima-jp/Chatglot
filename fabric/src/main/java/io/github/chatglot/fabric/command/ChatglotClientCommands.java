@@ -231,7 +231,8 @@ public final class ChatglotClientCommands {
             status.staleBeforeRecognition(),
             status.staleBeforeTranslation(),
             status.translationQueueFull(),
-            status.engineRejected()
+            status.engineRejected(),
+            status.supersededByNewer()
         ));
         ChatOutput.post(Component.translatable(
             "chatglot.command.voice.status.rate_limited",

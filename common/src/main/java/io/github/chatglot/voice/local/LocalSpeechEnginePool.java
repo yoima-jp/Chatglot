@@ -11,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -85,8 +86,11 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
     private final ScheduledExecutorService maintenance;
     private volatile int maxSlots;
     private volatile boolean closed;
-    // Last backlog the recognition stage reported; re-read when a loading slot becomes available.
+    // Last backlog the recognition stage reported. Only a fallback for the readiness watcher when no
+    // live supplier is set: a worker can store a count it read just before invalidation emptied the
+    // queue, and replaying that would load a full extra engine with nothing to decode.
     private volatile int lastWaitingUtterances;
+    private volatile IntSupplier backlogSupplier;
     private boolean growthRequested;
     private boolean readinessWatchScheduled;
     private boolean lowMemoryLogged;
@@ -262,7 +266,13 @@ public final class LocalSpeechEnginePool implements AutoCloseable {
             }
             readinessWatchScheduled = false;
         }
-        growForWaitingWork(lastWaitingUtterances);
+        IntSupplier supplier = backlogSupplier;
+        growForWaitingWork(supplier != null ? supplier.getAsInt() : lastWaitingUtterances);
+    }
+
+    /** Lets the readiness watcher read the recognition stage's current queue instead of a cached count. */
+    public void setBacklogSupplier(IntSupplier supplier) {
+        this.backlogSupplier = supplier;
     }
 
     /** Aggregate state for the settings screen and {@code /chatglot voice status}. */

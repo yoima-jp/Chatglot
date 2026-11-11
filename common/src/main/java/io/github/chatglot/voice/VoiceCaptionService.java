@@ -788,7 +788,16 @@ public final class VoiceCaptionService implements AutoCloseable {
             }
             remaining = recognitionRateLimit.remainingMillis(provider);
         }
-        return isCurrent(requestedSession) && !Thread.currentThread().isInterrupted();
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        // The last sleep can cross the staleness deadline; sending that audio would spend a request
+        // (and rate-limit budget) on a caption that is discarded anyway.
+        if (isStale(utterance)) {
+            recordUtteranceDrop(staleBeforeRecognitionCount);
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -1217,6 +1226,7 @@ public final class VoiceCaptionService implements AutoCloseable {
                         pool.close();
                         return;
                     }
+                    pool.setBacklogSupplier(recognitionScheduler::waitingCount);
                     localSpeechEngineModelId = requestedModelId;
                     localSpeechEnginePool = pool;
                     onLocalSlotCountChanged(pool.loadedSlots());

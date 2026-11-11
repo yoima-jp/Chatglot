@@ -672,7 +672,7 @@ function jsonResponse(data) {
             "voice_caption_display",
             "chatglot.config.voice.display",
             voiceDrafts == null ? config.voiceCaptionDisplay : voiceDrafts.display(),
-            List.of("above_head", "hud_only"),
+            List.of("above_head", "above_head_only", "above_head_and_hud", "hud_only"),
             stringCodec(),
             value -> ConfigText.translatable("chatglot.config.voice.display." + value)
         );

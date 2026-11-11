@@ -84,6 +84,8 @@ public class ChatglotConfig {
     public String voiceApiKey = "";
     public String voiceApiModel = VOICE_API_DEFAULT_MODEL;
     public String voiceGeminiModel = GEMINI_DEFAULT_MODEL;
+    // above_head: HUD only for speakers that are not rendered; above_head_only: never in the HUD;
+    // above_head_and_hud: both; hud_only: HUD only.
     public String voiceCaptionDisplay = "above_head";
     public int voiceCaptionDurationSeconds = 6;
     public boolean voiceShowOriginal = true;
@@ -448,6 +450,8 @@ public class ChatglotConfig {
             voiceCaptionDisplay = "above_head";
         }
         voiceCaptionDisplay = switch (voiceCaptionDisplay.trim().toLowerCase(Locale.ROOT)) {
+            case "above_head_only" -> "above_head_only";
+            case "above_head_and_hud" -> "above_head_and_hud";
             case "hud_only" -> "hud_only";
             default -> "above_head";
         };

@@ -17,14 +17,24 @@ public final class VoiceCaptionStore {
 
     public synchronized VoiceCaption add(VoiceUtterance utterance, String originalText, String sourceLanguage, VoiceCaption.State state) {
         VoiceSpeaker speaker = utterance.speaker();
-        String key = speaker.entityId() == null
-            ? "channel:" + speaker.channelId()
-            : "entity:" + speaker.entityId();
+        String key = speakerKey(speaker);
+        ArrayDeque<VoiceCaption> stored = captionsBySpeaker.get(key);
+        if (stored != null) {
+            VoiceCaption newest = stored.peekFirst();
+            if (newest != null && newest.utteranceId() > utterance.id()) {
+                // Recognition finishes out of order. Storing this older utterance behind a newer one
+                // would make it the first active caption once the newer one expires, so the speaker's
+                // speech would be shown backwards. Drop it instead.
+                return null;
+            }
+        }
         ArrayDeque<VoiceCaption> captions = captionsBySpeaker.computeIfAbsent(key, ignored -> new ArrayDeque<>());
+        long now = System.currentTimeMillis();
         VoiceCaption caption = new VoiceCaption(
             utterance.id(), key, speaker.channelId(), speaker.entityId(), speaker.label(), speaker.kind(),
-            originalText, null, sourceLanguage, state, System.currentTimeMillis(), System.currentTimeMillis()
+            originalText, null, sourceLanguage, state, now, now
         );
+        // The deque is newest first, and the check above guarantees this utterance is the newest.
         captions.addFirst(caption);
         while (captions.size() > MAX_CAPTIONS_PER_SPEAKER) {
             captions.removeLast();
@@ -41,6 +51,8 @@ public final class VoiceCaptionStore {
             for (int index = 0; index < captions.size(); index++) {
                 VoiceCaption caption = getAt(captions, index);
                 if (caption.utteranceId() == utteranceId) {
+                    // createdAtMillis is the moment the transcript appeared; a late translation must
+                    // not restart the display timer.
                     replaceAt(captions, index, new VoiceCaption(
                         caption.utteranceId(), caption.speakerKey(), caption.channelId(), caption.entityId(),
                         caption.speakerLabel(), caption.kind(), caption.originalText(), translatedText,
@@ -57,7 +69,7 @@ public final class VoiceCaptionStore {
         for (ArrayDeque<VoiceCaption> captions : captionsBySpeaker.values()) {
             result.addAll(captions);
         }
-        result.sort(Comparator.comparingLong(VoiceCaption::createdAtMillis).reversed());
+        result.sort(Comparator.comparingLong(VoiceCaption::utteranceId).reversed());
         return List.copyOf(result.subList(0, Math.min(Math.max(limit, 0), result.size())));
     }
 
@@ -71,6 +83,13 @@ public final class VoiceCaptionStore {
 
     public synchronized void clear() {
         captionsBySpeaker.clear();
+    }
+
+    /** Speaker identity used for ordering and fairness: the entity when known, otherwise the channel. */
+    static String speakerKey(VoiceSpeaker speaker) {
+        return speaker.entityId() == null
+            ? "channel:" + speaker.channelId()
+            : "entity:" + speaker.entityId();
     }
 
     private static VoiceCaption getAt(ArrayDeque<VoiceCaption> captions, int index) {

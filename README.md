@@ -77,12 +77,15 @@ The table uses each model's automatic-language mode where available. Download si
 | Whisper Small | ~375 MB | Multilingual; nine benchmark languages | 2.09 s / 0.390; 1,171 MiB | Best tested Whisper accuracy, with higher memory use and latency. |
 | SenseVoice Small | ~240 MB | Chinese, English, Japanese, Korean, Cantonese | 0.28 s / 0.048; 578 MiB | Very fast for supported languages; its results on the other tested languages were poor. |
 | Omnilingual 300M | ~328 MB | 1,600+ languages | 2.56 s / 0.424; 844 MiB | Broad coverage, but slower and without language IDs or punctuation. |
+| Parakeet TDT 0.6B v3 | ~640 MB | 25 European languages | 0.41 s / 0.073; 1,233 MiB | Most accurate on the six tested European languages; no language ID and no Japanese, Chinese, or Korean. |
 
 These are FLEURS results using eight clips per language after a simulated Simple Voice Chat Opus encode/decode, measured on a desktop CPU. They were not measured under Minecraft load; see the [full benchmark results](docs/voice-bench-results.md).
 
+Parakeet TDT 0.6B v3 is NVIDIA's [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) in the sherpa-onnx ONNX export, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 - **OpenAI-compatible API** sends audio to an OpenAI-compatible transcription endpoint such as OpenAI, Groq, or a self-hosted service. Configure the base URL, model, and speech API key. If the speech key is blank and the base URL is OpenAI's default, Chatglot uses your existing OpenAI API key.
 - **Gemini API** uses your configured Gemini API key and speech model.
-- **Speech language** is a dropdown with **Auto** and named language choices. A selected language is stored as a language code and used as a recognition hint; choose **Auto** to let supported models detect it.
+- **Speech language** is a dropdown with **Auto** and every language the bundled Whisper models accept as a hint. A selected language is stored as a language code and used as a recognition hint; choose **Auto** to let supported models detect it. SenseVoice offers its own five languages plus Auto, and models that take no hint (Omnilingual, Parakeet) hide the row.
 
 The **Caption display** setting chooses **Above player** or **HUD only**. Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
 

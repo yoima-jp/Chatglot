@@ -12,12 +12,14 @@ public final class LocalSpeechModelCatalog {
     public enum Family {
         WHISPER,
         SENSE_VOICE,
-        OMNILINGUAL_CTC
+        OMNILINGUAL_CTC,
+        NEMO_TRANSDUCER
     }
 
     public enum FileRole {
         ENCODER,
         DECODER,
+        JOINER,
         MODEL,
         TOKENS,
         LICENSE,
@@ -30,17 +32,26 @@ public final class LocalSpeechModelCatalog {
         String encoderFile,
         String decoderFile,
         String modelFile,
-        String tokensFile
+        String tokensFile,
+        String joinerFile
     ) {
         public ModelSpec {
             Objects.requireNonNull(family, "family");
             Objects.requireNonNull(tokensFile, "tokensFile");
-            if (family == Family.WHISPER) {
+            if (family == Family.WHISPER || family == Family.NEMO_TRANSDUCER) {
                 Objects.requireNonNull(encoderFile, "encoderFile");
                 Objects.requireNonNull(decoderFile, "decoderFile");
             } else {
                 Objects.requireNonNull(modelFile, "modelFile");
             }
+            if (family == Family.NEMO_TRANSDUCER) {
+                Objects.requireNonNull(joinerFile, "joinerFile");
+            }
+        }
+
+        /** Single-graph families and Whisper; NeMo transducers use the six-argument form. */
+        public ModelSpec(Family family, String encoderFile, String decoderFile, String modelFile, String tokensFile) {
+            this(family, encoderFile, decoderFile, modelFile, tokensFile, null);
         }
     }
 
@@ -139,6 +150,20 @@ public final class LocalSpeechModelCatalog {
                 file(FileRole.CONFIG, "config.json", "OpenVoiceOS/omnilingual-asr-ctc-300m-onnx", "bc55e1de19af8a907b0a010d06fc4637a2d5bf0c", "c10a5f96010f25ddf32e84c389621db85bbeef4b458ec499931236f4552d6fe4", 89L),
                 file(FileRole.LICENSE, "LICENSE", "OpenVoiceOS/omnilingual-asr-ctc-300m-onnx", "bc55e1de19af8a907b0a010d06fc4637a2d5bf0c", "a70a523bafbb595c2844104feb313d204904dac91c3d186c05f22a10a71c7a94", 581L)
             )
+        ),
+        model(
+            "parakeet-tdt-0.6b-v3", "Parakeet TDT 0.6B v3 (INT8)",
+            Family.NEMO_TRANSDUCER, "25 European languages; no language hint or language ID",
+            670_576_784L, "CC-BY-4.0",
+            new ModelSpec(
+                Family.NEMO_TRANSDUCER, "encoder.int8.onnx", "decoder.int8.onnx", null, "tokens.txt", "joiner.int8.onnx"
+            ),
+            List.of(
+                file(FileRole.ENCODER, "encoder.int8.onnx", "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479", 652_282_294L),
+                file(FileRole.DECODER, "decoder.int8.onnx", "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5", 11_845_274L),
+                file(FileRole.JOINER, "joiner.int8.onnx", "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98", 6_355_277L),
+                file(FileRole.TOKENS, "tokens.txt", "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d", 93_939L)
+            )
         )
     );
 
@@ -200,6 +225,12 @@ public final class LocalSpeechModelCatalog {
                 String prefixedTokens = prefix.isEmpty() ? "tokens.txt" : prefix.substring(0, prefix.length() - 1) + "-tokens.txt";
                 String tokens = Files.isRegularFile(directory.resolve(prefixedTokens)) ? prefixedTokens : "tokens.txt";
                 if (Files.isRegularFile(directory.resolve(tokens))) {
+                    // A joiner graph identifies a transducer snapshot (NeMo exports such as Parakeet);
+                    // Whisper snapshots only carry the encoder/decoder pair.
+                    String joiner = prefix + "joiner" + suffix;
+                    if (Files.isRegularFile(directory.resolve(joiner))) {
+                        return Optional.of(new ModelSpec(Family.NEMO_TRANSDUCER, fileName, decoder, null, tokens, joiner));
+                    }
                     return Optional.of(new ModelSpec(Family.WHISPER, fileName, decoder, null, tokens));
                 }
             }

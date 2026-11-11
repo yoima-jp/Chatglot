@@ -124,10 +124,15 @@ class ChatglotModDeckConfigTest {
         ConfigDefinition definition = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElseThrow();
         SelectorOption<?> speechLanguage = (SelectorOption<?>) definition
             .option("voice_captions", "voice_speech_language").orElseThrow();
-        assertEquals(List.of(
-            "auto", "en", "ja", "zh", "ko", "yue", "es", "fr", "de", "pt", "ru", "it",
-            "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi"
-        ), speechLanguage.choices());
+        List<?> apiChoices = speechLanguage.choices();
+        assertEquals("auto", apiChoices.getFirst());
+        // API providers get the full Whisper language list, not the SenseVoice subset.
+        assertEquals(101, apiChoices.size());
+        assertTrue(apiChoices.containsAll(List.of(
+            "en", "ja", "zh", "ko", "yue", "es", "fr", "de", "pt", "ru", "it",
+            "nl", "ar", "hi", "tr", "vi", "th", "id", "pl", "uk", "sv", "no", "da", "fi",
+            "haw", "yi", "yo"
+        )));
 
         config.voiceRecognitionProvider = "local";
         clearConfigRegistry();

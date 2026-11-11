@@ -21,15 +21,21 @@ import javax.sound.sampled.AudioSystem;
 
 /** Run local speech-model measurements against WAV files or a transcript manifest. */
 public final class LocalSpeechBench {
-    private static final int SAMPLE_RATE = 16_000;
+    static final int SAMPLE_RATE = 16_000;
     private static final String MANIFEST_HEADER = "language\tpath\treference";
+    private static final String CONCURRENCY_SUBCOMMAND = "concurrency";
 
     private LocalSpeechBench() {}
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 1 && args[0].equals(CONCURRENCY_SUBCOMMAND)) {
+            LocalSpeechConcurrencyBench.main(Arrays.copyOfRange(args, 1, args.length));
+            return;
+        }
         if (args.length < 2 || args.length > 6) {
             throw new IllegalArgumentException(
                 "Usage: <modelId|modelDir> <wav|folder|manifest.tsv> [lang|hint|auto] [repeats=3] [numThreads=2] [results.tsv]"
+                    + " | concurrency <modelDir> <manifest.tsv> [utterancesPerSpeaker=3] [results.tsv]"
             );
         }
         String modelArgument = args[0];
@@ -328,7 +334,7 @@ public final class LocalSpeechBench {
         return new LatencyInput(source.getKey(), sixSeconds);
     }
 
-    private static List<Utterance> readManifest(Path manifest) throws IOException {
+    static List<Utterance> readManifest(Path manifest) throws IOException {
         List<String> lines = Files.readAllLines(manifest, StandardCharsets.UTF_8);
         if (lines.isEmpty() || !lines.getFirst().equals(MANIFEST_HEADER)) {
             throw new IOException("Expected manifest header: " + MANIFEST_HEADER);
@@ -463,7 +469,7 @@ public final class LocalSpeechBench {
         }
     }
 
-    private static short[] readPcm16MonoWav(Path path) throws Exception {
+    static short[] readPcm16MonoWav(Path path) throws Exception {
         try (AudioInputStream audio = AudioSystem.getAudioInputStream(path.toFile())) {
             AudioFormat format = audio.getFormat();
             if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())
@@ -540,11 +546,11 @@ public final class LocalSpeechBench {
         }
     }
 
-    private static double elapsedSeconds(long startNanos) {
+    static double elapsedSeconds(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000_000.0;
     }
 
-    private record Utterance(String language, Path path, String reference) {}
+    record Utterance(String language, Path path, String reference) {}
 
     private record LatencyInput(String language, short[] samples) {}
 

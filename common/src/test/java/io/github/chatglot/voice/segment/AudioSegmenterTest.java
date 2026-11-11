@@ -84,6 +84,24 @@ class AudioSegmenterTest {
         assertTrue(finalSegment.isEmpty());
     }
 
+    @Test
+    void recordsTheLastFrameTimeForTheRecognitionDeadline() {
+        AudioSegmenter segmenter = new AudioSegmenter();
+        VoiceSpeaker speaker = speaker("channel-d");
+        long start = 4_000_000_000L;
+        for (int frame = 0; frame < 15; frame++) {
+            segmenter.accept(frame(speaker, toneFrame(frame), start + frame * FRAME_NANOS, frame));
+        }
+
+        long lastFrameNanos = start + 14 * FRAME_NANOS;
+        List<VoiceUtterance> completed = segmenter.accept(
+            frame(speaker, new short[0], lastFrameNanos + FRAME_NANOS, 15)
+        );
+
+        assertEquals(1, completed.size());
+        assertEquals(lastFrameNanos, completed.getFirst().lastFrameNanos());
+    }
+
     private static VoiceAudioFrame frame(VoiceSpeaker speaker, short[] pcm, long time, long sequence) {
         return new VoiceAudioFrame(speaker, pcm, time, 1, sequence);
     }

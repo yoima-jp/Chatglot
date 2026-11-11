@@ -6,6 +6,7 @@ import io.github.chatglot.translation.ChatTranslationService;
 import io.github.chatglot.translation.LanguageDetectorService;
 import io.github.chatglot.translation.LanguageUtil;
 import io.github.chatglot.translation.TranslationException;
+import io.github.chatglot.translation.TranslationResult;
 import io.github.chatglot.voice.segment.AudioSegmenter;
 import io.github.chatglot.voice.stt.GeminiSpeechRecognizer;
 import io.github.chatglot.voice.stt.LocalSpeechRecognizer;
@@ -35,12 +36,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
@@ -49,9 +48,18 @@ import org.slf4j.LoggerFactory;
 public final class VoiceCaptionService implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/VoiceCaptions");
     private static final int INGRESS_QUEUE_CAPACITY = 512;
-    // Startup can hold the recognizer worker; keep this backlog short and discard its oldest utterance when full.
-    private static final int RECOGNITION_QUEUE_CAPACITY = 4;
-    private static final int MAX_VOICE_TRANSLATIONS_IN_FLIGHT = 2;
+    // A backlog of this many waiting utterances already covers several overlapping speakers; beyond
+    // it the audio is too old to be worth showing, so the longest speaker queue is trimmed instead.
+    private static final int RECOGNITION_QUEUE_CAPACITY = 8;
+    private static final int LANGUAGE_QUEUE_CAPACITY = 8;
+    private static final int TRANSLATION_QUEUE_CAPACITY = 8;
+    // API recognition is network bound, so a few speakers can be transcribed at the same time.
+    private static final int MAX_API_RECOGNITION_PARALLELISM = 3;
+    // Submissions into the shared ChatTranslationService; the service keeps its own concurrency.
+    private static final int MAX_VOICE_TRANSLATIONS_IN_FLIGHT = 4;
+    // Speech older than this is no longer useful: the speaker has moved on and the caption would
+    // appear long after the words were spoken.
+    private static final long STALE_UTTERANCE_NANOS = TimeUnit.SECONDS.toNanos(8);
     private static final int MAX_RECORDING_COUNT = 250;
     private static final long MAX_RECORDING_BYTES = 256L * 1024 * 1024;
     private static final DateTimeFormatter RECORDING_TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.ROOT);
@@ -73,15 +81,27 @@ public final class VoiceCaptionService implements AutoCloseable {
     private final AtomicLong outOfRangeFrameCount = new AtomicLong();
     private final AtomicLong recognizedCount = new AtomicLong();
     private final AtomicLong translatedCount = new AtomicLong();
-    private final AtomicLong queueDropCount = new AtomicLong();
+    // Input frame drops stay separate from the utterance counters below.
+    private final AtomicLong frameDropCount = new AtomicLong();
+    // Aggregate of the per-stage counters, so a single number still answers "how much speech was lost".
+    private final AtomicLong utteranceDropCount = new AtomicLong();
+    private final AtomicLong recognitionQueueFullCount = new AtomicLong();
+    private final AtomicLong staleBeforeRecognitionCount = new AtomicLong();
+    private final AtomicLong staleBeforeTranslationCount = new AtomicLong();
+    private final AtomicLong translationQueueFullCount = new AtomicLong();
+    private final AtomicLong engineRejectedCount = new AtomicLong();
     private final AtomicReference<Session> invalidatedSession = new AtomicReference<>();
-    private final AtomicInteger translationsInFlight = new AtomicInteger();
     private final AudioSegmenter segmenter;
-    private final ThreadPoolExecutor recognitionExecutor;
+    private final VoiceWorkScheduler<RecognitionTask> recognitionScheduler;
+    private final VoiceWorkScheduler<LanguageTask> languageScheduler;
+    private final VoiceWorkScheduler<TranslationTask> translationScheduler;
+    // Submission slots into the shared ChatTranslationService. A slot is released by the shared
+    // request itself, so an invalidated generation cannot stack new submissions on top of the
+    // requests it abandoned.
+    private final Semaphore translationSlots = new Semaphore(MAX_VOICE_TRANSLATIONS_IN_FLIGHT);
     // Config callbacks run on the game thread, so installed-model checks, native startup, and release are dispatched here.
     private final java.util.concurrent.ExecutorService localEngineLifecycleExecutor;
     private final Thread segmentThread;
-    private final Object recognitionLock = new Object();
     private final Object recordingLock = new Object();
     private final Object localModelManagementLock = new Object();
     private final AtomicReference<String> localUnavailableNoticeModelId = new AtomicReference<>("");
@@ -93,7 +113,6 @@ public final class VoiceCaptionService implements AutoCloseable {
     private volatile String localSpeechStartFailureReason = "";
     private volatile String installingLocalSpeechModelId = "";
     private volatile int localSpeechModelInstallPercent;
-    private volatile Thread activeRecognitionThread;
     private volatile boolean worldPresent;
     private volatile Object worldIdentity;
     private volatile boolean voiceChatConnected;
@@ -120,11 +139,27 @@ public final class VoiceCaptionService implements AutoCloseable {
             gateAcceptedCount::addAndGet,
             gateRejectedCount::addAndGet
         );
-        ThreadFactory recognitionFactory = runnable -> lowPriorityThread(runnable, "chatglot-voice-recognition");
-        recognitionExecutor = new ThreadPoolExecutor(
-            1, 1, 0L, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(RECOGNITION_QUEUE_CAPACITY), recognitionFactory,
-            new ThreadPoolExecutor.AbortPolicy()
+        // Local recognition is serial because LocalSpeechEngine is single threaded and re-applies its
+        // config for every decode; the parallelism is raised for the API providers in configure().
+        recognitionScheduler = new VoiceWorkScheduler<>(
+            "chatglot-voice-recognition", MAX_API_RECOGNITION_PARALLELISM, 1,
+            RECOGNITION_QUEUE_CAPACITY,
+            task -> isStaleUtterance(task.utterance(), System.nanoTime()),
+            task -> recordUtteranceDrop(staleBeforeRecognitionCount),
+            this::runRecognition
+        );
+        languageScheduler = new VoiceWorkScheduler<>(
+            "chatglot-voice-language", 1, 1, LANGUAGE_QUEUE_CAPACITY,
+            task -> isStaleUtterance(task.utterance(), System.nanoTime()),
+            task -> recordUtteranceDrop(staleBeforeRecognitionCount),
+            this::runLanguageDetection
+        );
+        translationScheduler = new VoiceWorkScheduler<>(
+            "chatglot-voice-translation", MAX_VOICE_TRANSLATIONS_IN_FLIGHT, MAX_VOICE_TRANSLATIONS_IN_FLIGHT,
+            TRANSLATION_QUEUE_CAPACITY,
+            task -> isCaptionExpired(task.captionCreatedAtMillis(), task.durationMillis(), System.currentTimeMillis()),
+            this::onTranslationExpired,
+            this::runTranslation
         );
         localEngineLifecycleExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(
             runnable -> lowPriorityThread(runnable, "chatglot-local-speech-lifecycle")
@@ -173,6 +208,9 @@ public final class VoiceCaptionService implements AutoCloseable {
         Session next = new Session(generation.incrementAndGet(), nextSnapshot, recognizer, config);
         session = next;
         invalidatedSession.set(null);
+        recognitionScheduler.setParallelism(
+            "local".equals(nextSnapshot.recognitionSettings.provider()) ? 1 : MAX_API_RECOGNITION_PARALLELISM
+        );
         clearPendingWork();
         if (!nextSnapshot.enabled) {
             captionStore.clear();
@@ -230,7 +268,13 @@ public final class VoiceCaptionService implements AutoCloseable {
             outOfRangeFrameCount.get(),
             recognizedCount.get(),
             translatedCount.get(),
-            queueDropCount.get()
+            frameDropCount.get(),
+            utteranceDropCount.get(),
+            recognitionQueueFullCount.get(),
+            staleBeforeRecognitionCount.get(),
+            staleBeforeTranslationCount.get(),
+            translationQueueFullCount.get(),
+            engineRejectedCount.get()
         );
     }
 
@@ -261,11 +305,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         }
         generation.incrementAndGet();
         incomingAudio.clear();
-        recognitionExecutor.getQueue().clear();
-        Thread active = activeRecognitionThread;
-        if (active != null) {
-            active.interrupt();
-        }
+        invalidateStages();
         captionStore.clear();
     }
 
@@ -289,7 +329,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (incomingAudio.offer(frame)) {
             return true;
         }
-        queueDropCount.incrementAndGet();
+        frameDropCount.incrementAndGet();
         markChannelDiscarded(channelId);
         return false;
     }
@@ -475,7 +515,13 @@ public final class VoiceCaptionService implements AutoCloseable {
         long outOfRangeFrames,
         long recognized,
         long translated,
-        long queueDropped
+        long frameDropped,
+        long utteranceDropped,
+        long recognitionQueueFull,
+        long staleBeforeRecognition,
+        long staleBeforeTranslation,
+        long translationQueueFull,
+        long engineRejected
     ) {
     }
 
@@ -496,7 +542,9 @@ public final class VoiceCaptionService implements AutoCloseable {
         recording = false;
         invalidatePendingWork(true);
         segmentThread.interrupt();
-        recognitionExecutor.shutdownNow();
+        recognitionScheduler.close();
+        languageScheduler.close();
+        translationScheduler.close();
         requestedLocalSpeechModelId = "";
         try {
             localEngineLifecycleExecutor.execute(this::closeLocalSpeechEngine);
@@ -506,7 +554,6 @@ public final class VoiceCaptionService implements AutoCloseable {
         }
         try {
             segmentThread.join(1_000);
-            recognitionExecutor.awaitTermination(1, TimeUnit.SECONDS);
             localEngineLifecycleExecutor.awaitTermination(10, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
@@ -580,30 +627,32 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (!isCurrent(requestedSession) || !isAcceptingAudio()) {
             return;
         }
-        synchronized (recognitionLock) {
-            if (!isCurrent(requestedSession) || recognitionExecutor.isShutdown()) {
-                return;
-            }
-            if (recognitionExecutor.getQueue().remainingCapacity() == 0) {
-                if (recognitionExecutor.getQueue().poll() != null) {
-                    queueDropCount.incrementAndGet();
-                }
-            }
-            try {
-                recognitionExecutor.execute(() -> recognize(requestedSession, utterance));
-            } catch (RuntimeException error) {
-                queueDropCount.incrementAndGet();
-                LOGGER.debug("Voice caption recognition queue rejected an utterance", error);
-            }
+        FairSpeakerQueue.Offer<RecognitionTask> offer = recognitionScheduler.submit(
+            VoiceCaptionStore.speakerKey(utterance.speaker()),
+            new RecognitionTask(requestedSession, utterance)
+        );
+        if (offer.dropped() != null) {
+            recordUtteranceDrop(recognitionQueueFullCount);
         }
     }
 
-    private void recognize(Session requestedSession, VoiceUtterance utterance) {
-        activeRecognitionThread = Thread.currentThread();
+    /**
+     * Stage 1: speech to text. Runs on a recognition worker; the local engine is limited to one
+     * worker, while the API providers may run several speakers at once.
+     */
+    private void runRecognition(RecognitionTask task) {
+        Session requestedSession = task.session();
+        VoiceUtterance utterance = task.utterance();
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        // The queue already dropped utterances that expired while waiting; this is the last check
+        // before a provider call starts.
+        if (isStale(utterance)) {
+            recordUtteranceDrop(staleBeforeRecognitionCount);
+            return;
+        }
         try {
-            if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
-                return;
-            }
             if (recording) {
                 writeRecording(utterance);
             }
@@ -619,74 +668,18 @@ public final class VoiceCaptionService implements AutoCloseable {
                 return;
             }
             recognizedCount.incrementAndGet();
-            String sourceLanguage = result.detectedLanguage();
-            if (sourceLanguage == null || sourceLanguage.isBlank()) {
-                try {
-                    sourceLanguage = languageDetectorService.detectLanguageAsync(text)
-                        .get(requestedSession.snapshot.timeoutSeconds, TimeUnit.SECONDS)
-                        .orElse("");
-                } catch (InterruptedException error) {
-                    throw error;
-                } catch (Exception error) {
-                    LOGGER.debug("Voice caption language detection was unavailable", error);
-                    sourceLanguage = "";
-                }
-            }
-            sourceLanguage = LanguageUtil.normalize(sourceLanguage);
-            if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            // A slow provider can finish after the utterance has gone stale; do not show it then.
+            if (isStale(utterance)) {
+                recordUtteranceDrop(staleBeforeRecognitionCount);
                 return;
             }
-            String target = requestedSession.snapshot.targetLanguage;
-            boolean shouldTranslate = requestedSession.snapshot.translate
-                && !LanguageUtil.isSameLanguage(sourceLanguage, target);
-            VoiceCaption caption = addCaptionIfCurrent(
-                requestedSession, utterance, text, sourceLanguage,
-                shouldTranslate ? VoiceCaption.State.TRANSLATING : VoiceCaption.State.DONE
-            );
-            if (caption == null) {
+            String sourceLanguage = LanguageUtil.normalize(result.detectedLanguage());
+            if (sourceLanguage.isBlank()) {
+                // Stage 2 runs on its own worker so the next utterance can be recognized meanwhile.
+                scheduleLanguageDetection(requestedSession, utterance, text);
                 return;
             }
-            if (!shouldTranslate) {
-                return;
-            }
-            if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
-                return;
-            }
-            if (translationsInFlight.incrementAndGet() > MAX_VOICE_TRANSLATIONS_IN_FLIGHT) {
-                translationsInFlight.decrementAndGet();
-                queueDropCount.incrementAndGet();
-                completeIfCurrent(requestedSession, utterance.id(), null, VoiceCaption.State.ERROR);
-                return;
-            }
-            CompletableFuture<?> future;
-            try {
-                if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
-                    translationsInFlight.decrementAndGet();
-                    return;
-                }
-                future = translationService.translate(text, target, sourceLanguage, true);
-            } catch (RuntimeException error) {
-                translationsInFlight.decrementAndGet();
-                completeIfCurrent(requestedSession, utterance.id(), null, VoiceCaption.State.ERROR);
-                enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, error);
-                return;
-            }
-            future.whenComplete((translation, error) -> {
-                translationsInFlight.decrementAndGet();
-                if (!isCurrent(requestedSession)) {
-                    return;
-                }
-                if (error != null || translation == null) {
-                    completeIfCurrent(requestedSession, utterance.id(), null, VoiceCaption.State.ERROR);
-                    enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, error);
-                } else {
-                    var translated = (io.github.chatglot.translation.TranslationResult) translation;
-                    if (translated.translatedText() != null && !translated.translatedText().isBlank()) {
-                        translatedCount.incrementAndGet();
-                    }
-                    completeIfCurrent(requestedSession, utterance.id(), translated.translatedText(), VoiceCaption.State.DONE);
-                }
-            });
+            finalizeTranscript(requestedSession, utterance, text, sourceLanguage);
         } catch (SpeechRecognitionException error) {
             if (isCurrent(requestedSession)) {
                 notices.add(new VoiceCaptionNotice(
@@ -695,8 +688,6 @@ public final class VoiceCaptionService implements AutoCloseable {
                     error.translationFailure()
                 ));
             }
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
         } catch (Exception error) {
             if (isCurrent(requestedSession) && !Thread.currentThread().isInterrupted()) {
                 TranslationException failure = TranslationException.caused(
@@ -708,10 +699,165 @@ public final class VoiceCaptionService implements AutoCloseable {
                 notices.add(new VoiceCaptionNotice(VoiceCaptionNotice.Kind.RECOGNITION_FAILED,
                     requestedSession.snapshot.recognitionSettings.provider(), failure));
             }
-        } finally {
-            activeRecognitionThread = null;
-            Thread.interrupted();
         }
+    }
+
+    private void scheduleLanguageDetection(Session requestedSession, VoiceUtterance utterance, String text) {
+        FairSpeakerQueue.Offer<LanguageTask> offer = languageScheduler.submit(
+            VoiceCaptionStore.speakerKey(utterance.speaker()),
+            new LanguageTask(requestedSession, utterance, text)
+        );
+        if (offer.dropped() != null) {
+            // The language hint is only an optimization: keep the evicted utterance's transcript
+            // instead of losing its caption, and let the translation stage work without a source
+            // language. The evicted task can belong to a different speaker than this one.
+            LanguageTask evicted = offer.dropped();
+            LOGGER.debug("Voice caption language detection queue dropped an utterance; keeping its transcript");
+            finalizeTranscript(evicted.session(), evicted.utterance(), evicted.text(), "");
+        }
+    }
+
+    /**
+     * Stage 2: language-ID fallback for providers that return no language. It has its own deadline
+     * and its own worker, so it never occupies the recognition slot that the next speaker needs.
+     */
+    private void runLanguageDetection(LanguageTask task) {
+        Session requestedSession = task.session();
+        VoiceUtterance utterance = task.utterance();
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        String sourceLanguage = "";
+        try {
+            sourceLanguage = languageDetectorService.detectLanguageAsync(task.text())
+                .get(requestedSession.snapshot.timeoutSeconds, TimeUnit.SECONDS)
+                .orElse("");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (Exception error) {
+            LOGGER.debug("Voice caption language detection was unavailable", error);
+        }
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        // Detection has its own timeout, so re-check the speech deadline here as well: a delayed
+        // fallback must not turn audio that the listener has moved past into a fresh caption.
+        if (isStale(utterance)) {
+            recordUtteranceDrop(staleBeforeRecognitionCount);
+            return;
+        }
+        finalizeTranscript(requestedSession, utterance, task.text(), LanguageUtil.normalize(sourceLanguage));
+    }
+
+    private void finalizeTranscript(
+        Session requestedSession,
+        VoiceUtterance utterance,
+        String text,
+        String sourceLanguage
+    ) {
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        String target = requestedSession.snapshot.targetLanguage;
+        boolean shouldTranslate = requestedSession.snapshot.translate
+            && !LanguageUtil.isSameLanguage(sourceLanguage, target);
+        VoiceCaption caption = addCaptionIfCurrent(
+            requestedSession, utterance, text, sourceLanguage,
+            shouldTranslate ? VoiceCaption.State.TRANSLATING : VoiceCaption.State.DONE
+        );
+        if (caption == null || !shouldTranslate) {
+            return;
+        }
+        long durationMillis = Math.max(1, requestedSession.snapshot.durationSeconds) * 1_000L;
+        FairSpeakerQueue.Offer<TranslationTask> offer = translationScheduler.submit(
+            VoiceCaptionStore.speakerKey(utterance.speaker()),
+            new TranslationTask(
+                requestedSession, utterance.id(), text, sourceLanguage, caption.createdAtMillis(), durationMillis
+            )
+        );
+        if (offer.dropped() != null) {
+            // A dropped translation keeps the transcript visible without an error marker.
+            recordUtteranceDrop(translationQueueFullCount);
+            TranslationTask dropped = offer.dropped();
+            completeIfCurrent(dropped.session(), dropped.utteranceId(), null, VoiceCaption.State.DONE);
+        }
+    }
+
+    /**
+     * Stage 3: transcript translation. The queue replaces the old "mark ERROR when busy" rule, so a
+     * burst of speakers waits its turn instead of losing captions.
+     */
+    private void runTranslation(TranslationTask task) {
+        Session requestedSession = task.session();
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        if (isCaptionExpired(task.captionCreatedAtMillis(), task.durationMillis(), System.currentTimeMillis())) {
+            // The caption already finished displaying; keep the transcript and drop the translation.
+            abandonExpiredTranslation(task);
+            return;
+        }
+        // Take a submission slot before touching the shared service. The slot is not this stage's
+        // slot: it stays taken until the shared request settles, so repeated invalidation cannot
+        // push more and more abandoned requests into the shared queue.
+        try {
+            translationSlots.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        // Waiting for a slot can take a while, so re-check before spending it on stale work.
+        if (!isCurrent(requestedSession) || Thread.currentThread().isInterrupted()) {
+            translationSlots.release();
+            return;
+        }
+        if (isCaptionExpired(task.captionCreatedAtMillis(), task.durationMillis(), System.currentTimeMillis())) {
+            translationSlots.release();
+            abandonExpiredTranslation(task);
+            return;
+        }
+        CompletableFuture<TranslationResult> future;
+        try {
+            future = translationService.translate(
+                task.text(), requestedSession.snapshot.targetLanguage, task.sourceLanguage(), true
+            );
+        } catch (RuntimeException error) {
+            translationSlots.release();
+            completeIfCurrent(requestedSession, task.utteranceId(), null, VoiceCaption.State.ERROR);
+            enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, error);
+            return;
+        }
+        // The shared request owns the slot from here on: it is released when that request settles,
+        // even when this stage was invalidated and stopped waiting for the result.
+        future.whenComplete((result, error) -> translationSlots.release());
+        TranslationResult translated;
+        try {
+            translated = future.get();
+        } catch (InterruptedException error) {
+            // Invalidation cancelled this stage. The shared request keeps running and keeps its slot.
+            Thread.currentThread().interrupt();
+            return;
+        } catch (ExecutionException error) {
+            if (!isCurrent(requestedSession)) {
+                return;
+            }
+            completeIfCurrent(requestedSession, task.utteranceId(), null, VoiceCaption.State.ERROR);
+            enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, error.getCause());
+            return;
+        }
+        if (!isCurrent(requestedSession)) {
+            return;
+        }
+        if (translated == null) {
+            completeIfCurrent(requestedSession, task.utteranceId(), null, VoiceCaption.State.ERROR);
+            enqueueFailure(VoiceCaptionNotice.Kind.TRANSLATION_FAILED, requestedSession, null);
+            return;
+        }
+        if (translated.translatedText() != null && !translated.translatedText().isBlank()) {
+            translatedCount.incrementAndGet();
+        }
+        completeIfCurrent(requestedSession, task.utteranceId(), translated.translatedText(), VoiceCaption.State.DONE);
     }
 
     private void enqueueFailure(VoiceCaptionNotice.Kind kind, Session requestedSession, Throwable error) {
@@ -746,6 +892,43 @@ public final class VoiceCaptionService implements AutoCloseable {
         if (isCurrent(requestedSession)) {
             captionStore.complete(utteranceId, translatedText, state);
         }
+    }
+
+    private static boolean isStale(VoiceUtterance utterance) {
+        return isStaleUtterance(utterance, System.nanoTime());
+    }
+
+    /**
+     * Every utterance that is abandoned is counted twice: once for the stage and reason that
+     * dropped it, and once in the aggregate, so both the breakdown and the total stay available.
+     */
+    private void recordUtteranceDrop(AtomicLong stageCounter) {
+        stageCounter.incrementAndGet();
+        utteranceDropCount.incrementAndGet();
+    }
+
+    /**
+     * The recognition deadline runs from the last audio frame of the utterance, not from when the
+     * segmenter finalized it or from when a slot became free: a backlog must not keep audio alive
+     * that the listener has already moved past.
+     */
+    static boolean isStaleUtterance(VoiceUtterance utterance, long nowNanos) {
+        return nowNanos - utterance.lastFrameNanos() > STALE_UTTERANCE_NANOS;
+    }
+
+    /** A translation is pointless once the caption it belongs to has finished its display time. */
+    static boolean isCaptionExpired(long captionCreatedAtMillis, long durationMillis, long nowMillis) {
+        return nowMillis - captionCreatedAtMillis >= durationMillis;
+    }
+
+    private void onTranslationExpired(TranslationTask task) {
+        // A skipped translation keeps the transcript visible and must not look like a failure.
+        abandonExpiredTranslation(task);
+    }
+
+    private void abandonExpiredTranslation(TranslationTask task) {
+        recordUtteranceDrop(staleBeforeTranslationCount);
+        completeIfCurrent(task.session(), task.utteranceId(), null, VoiceCaption.State.DONE);
     }
 
     private void writeRecording(VoiceUtterance utterance) {
@@ -812,13 +995,7 @@ public final class VoiceCaptionService implements AutoCloseable {
         channelSequences.clear();
         discardSequences.clear();
         segmenter.reset();
-        synchronized (recognitionLock) {
-            recognitionExecutor.getQueue().clear();
-            Thread active = activeRecognitionThread;
-            if (active != null) {
-                active.interrupt();
-            }
-        }
+        invalidateStages();
         if (clearCaptions) {
             captionStore.clear();
         }
@@ -829,13 +1006,14 @@ public final class VoiceCaptionService implements AutoCloseable {
         channelSequences.clear();
         discardSequences.clear();
         segmenter.reset();
-        synchronized (recognitionLock) {
-            recognitionExecutor.getQueue().clear();
-            Thread active = activeRecognitionThread;
-            if (active != null) {
-                active.interrupt();
-            }
-        }
+        invalidateStages();
+    }
+
+    /** Cancels every stage: recognition, language ID, and translation all lose their queues and slots. */
+    private void invalidateStages() {
+        recognitionScheduler.invalidate();
+        languageScheduler.invalidate();
+        translationScheduler.invalidate();
     }
 
     private boolean isCurrent(Session requestedSession) {
@@ -898,7 +1076,7 @@ public final class VoiceCaptionService implements AutoCloseable {
                     LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(requestedModelId)
                         .orElseThrow(() -> new IllegalArgumentException("Unknown local speech model: " + requestedModelId));
                     LocalSpeechEngine engine = LocalSpeechEngine.start(
-                        localSpeechModelInstaller.modelDirectory(requestedModelId), model, queueDropCount::addAndGet
+                        localSpeechModelInstaller.modelDirectory(requestedModelId), model, ignored -> recordUtteranceDrop(engineRejectedCount)
                     );
                     if (stopped || !requestedModelId.equals(requestedLocalSpeechModelId)) {
                         engine.close();
@@ -971,6 +1149,22 @@ public final class VoiceCaptionService implements AutoCloseable {
             }
         }
         return null;
+    }
+
+    private record RecognitionTask(Session session, VoiceUtterance utterance) {
+    }
+
+    private record LanguageTask(Session session, VoiceUtterance utterance, String text) {
+    }
+
+    private record TranslationTask(
+        Session session,
+        long utteranceId,
+        String text,
+        String sourceLanguage,
+        long captionCreatedAtMillis,
+        long durationMillis
+    ) {
     }
 
     private static final class Session {

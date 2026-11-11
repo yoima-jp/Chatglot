@@ -376,5 +376,6 @@
   "chatglot.command.voice.status.recognition.api": "Recognition: %s · %s · model %s",
   "chatglot.command.voice.status.translation": "Transcript translation: %s",
   "chatglot.command.voice.status.gate": "Audio: gate accepted %s / rejected %s · muted frames %s · out-of-range frames %s",
-  "chatglot.command.voice.status.processing": "Processing: recognized %s · translated %s · queue drops %s"
+  "chatglot.command.voice.status.processing": "Processing: recognized %s · translated %s · dropped frames %s",
+  "chatglot.command.voice.status.drops": "Utterance drops: total %s · recognition queue full %s · stale before recognition %s · stale before translation %s · translation queue full %s · engine rejected %s"
 }

@@ -102,7 +102,10 @@ public final class AudioSegmenter {
         var processed = SpeechAudioProcessor.process(downsampled, activityDetector);
         if (processed.isPresent()) {
             gateAccepted.accept(1L);
-            completed.add(new VoiceUtterance(buffer.speaker, processed.get(), "", System.currentTimeMillis()));
+            // The last frame time, not the finalization time, drives the recognition deadline.
+            completed.add(new VoiceUtterance(
+                buffer.speaker, processed.get(), "", System.currentTimeMillis(), buffer.lastFrameNanos
+            ));
         } else {
             gateRejected.accept(1L);
         }

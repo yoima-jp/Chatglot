@@ -88,6 +88,8 @@ The **Caption display** setting chooses **Above player** or **HUD only**. Captio
 
 Above-player captions prioritize the newest utterance and its translation; the original transcript uses any remaining rows. Long text is shortened with an ellipsis when it exceeds the display limit.
 
+Several nearby players can speak at once. Recognition is queued per speaker and served in turn, so one talkative player cannot delay everyone else, and each speaker's captions stay in the order they were spoken. OpenAI-compatible and Gemini recognition transcribe up to three speakers in parallel; the local engine stays serial because a single engine instance cannot decode two utterances at once. Speech that has already waited more than eight seconds is dropped instead of appearing long after it was said, and a translation that would arrive after its caption expired is skipped, leaving the original transcript visible. Translations wait in a short queue instead of failing when the limit is reached.
+
 Captions are produced after a speaker pauses, not word by word. Accuracy varies with microphone quality, slang, and names. Local models use CPU and RAM while processing; a rare native speech-engine crash could close Minecraft.
 
 ### Commands and recordings
@@ -96,7 +98,7 @@ Captions are produced after a speaker pauses, not word by word. Accuracy varies 
 - `/chatglot voice model install <id>`
 - `/chatglot voice model delete <id>`
 - `/chatglot voice record on|off`
-- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped). API keys are never printed.
+- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped frames, and total dropped utterances with the per-stage breakdown: recognition queue full, stale before recognition, stale before translation, translation queue full, and engine rejections). API keys are never printed.
 
 `/chatglot voice record on` saves each incoming utterance as a WAV file in `<Minecraft game directory>/chatglot/voice-recordings/`; `off` stops recording. Recording stops after 250 WAV files or 256 MiB total. These saved files stay on your PC and are never uploaded by the recording feature; a selected API recognition provider may separately receive audio for transcription.
 

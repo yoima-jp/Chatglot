@@ -217,7 +217,16 @@ public final class ChatglotClientCommands {
             "chatglot.command.voice.status.processing",
             status.recognized(),
             status.translated(),
-            status.queueDropped()
+            status.frameDropped()
+        ));
+        ChatOutput.post(Component.translatable(
+            "chatglot.command.voice.status.drops",
+            status.utteranceDropped(),
+            status.recognitionQueueFull(),
+            status.staleBeforeRecognition(),
+            status.staleBeforeTranslation(),
+            status.translationQueueFull(),
+            status.engineRejected()
         ));
         return 1;
     }

@@ -46,8 +46,13 @@ final class FairSpeakerQueue<T> {
     private final Predicate<T> expired;
     private final Map<String, ArrayDeque<T>> waiting = new LinkedHashMap<>();
     private final Map<String, Entry<T>> inFlight = new LinkedHashMap<>();
+    // The round-robin order of the speakers that have waiting items, and the position of the next
+    // speaker to serve. The order is kept apart from the waiting map so a speaker that runs out of
+    // items does not move the rotation: with A=3, B=1, C=1 waiting, remembering only the speaker
+    // served last restarted the scan at A and produced A, B, A, C, A instead of A, B, C, A, A.
+    private final List<String> rotation = new ArrayList<>();
+    private int rotationCursor;
     private int parallelism = 1;
-    private String lastServed;
     private boolean closed;
 
     FairSpeakerQueue(int capacity, Predicate<T> expired) {
@@ -66,11 +71,11 @@ final class FairSpeakerQueue<T> {
                 ArrayDeque<T> queue = waiting.get(victim);
                 dropped = queue.pollFirst();
                 if (queue.isEmpty()) {
-                    waiting.remove(victim);
+                    removeSpeaker(victim);
                 }
             }
         }
-        waiting.computeIfAbsent(speakerKey, ignored -> new ArrayDeque<>()).addLast(item);
+        enqueue(speakerKey, item, false);
         notifyAll();
         return new Offer<>(true, dropped);
     }
@@ -95,11 +100,11 @@ final class FairSpeakerQueue<T> {
                 ArrayDeque<T> queue = waiting.get(victim);
                 dropped = queue.pollFirst();
                 if (queue.isEmpty()) {
-                    waiting.remove(victim);
+                    removeSpeaker(victim);
                 }
             }
         }
-        waiting.computeIfAbsent(speakerKey, ignored -> new ArrayDeque<>()).addFirst(item);
+        enqueue(speakerKey, item, true);
         notifyAll();
         return new Offer<>(true, dropped);
     }
@@ -108,29 +113,33 @@ final class FairSpeakerQueue<T> {
     synchronized Poll<T> pollNow() {
         List<T> expiredItems = new ArrayList<>(0);
         dropExpiredHeads(expiredItems);
-        if (closed || inFlight.size() >= parallelism || waiting.isEmpty()) {
+        if (closed || inFlight.size() >= parallelism || rotation.isEmpty()) {
             return new Poll<>(null, expiredItems);
         }
-        List<String> speakers = new ArrayList<>(waiting.keySet());
-        int size = speakers.size();
-        int start = 0;
-        if (lastServed != null) {
-            int lastIndex = speakers.indexOf(lastServed);
-            start = lastIndex < 0 ? 0 : lastIndex + 1;
-        }
+        int size = rotation.size();
+        int start = rotationCursor % size;
         for (int offset = 0; offset < size; offset++) {
-            String speakerKey = speakers.get((start + offset) % size);
+            int index = (start + offset) % size;
+            String speakerKey = rotation.get(index);
             if (inFlight.containsKey(speakerKey)) {
                 continue;
             }
             ArrayDeque<T> queue = waiting.get(speakerKey);
             T item = queue.pollFirst();
-            if (queue.isEmpty()) {
-                waiting.remove(speakerKey);
-            }
             Entry<T> entry = new Entry<>(speakerKey, item);
             inFlight.put(speakerKey, entry);
-            lastServed = speakerKey;
+            if (queue.isEmpty()) {
+                // The speaker leaves the rotation, so the cursor moves to the index its successor
+                // takes over. Leaving it where it was would serve a speaker that this scan skipped
+                // before the speaker that actually follows the one just served.
+                rotationCursor = index;
+                removeAt(index);
+            } else {
+                // The next speaker in the rotation is served next, whether or not this one still
+                // has waiting items.
+                rotationCursor = index + 1;
+                normalizeCursor();
+            }
             return new Poll<>(entry, expiredItems);
         }
         return new Poll<>(null, expiredItems);
@@ -173,8 +182,9 @@ final class FairSpeakerQueue<T> {
     /** Drops every waiting and in-flight item and wakes the workers so they can pick up new work. */
     synchronized void clear() {
         waiting.clear();
+        rotation.clear();
+        rotationCursor = 0;
         inFlight.clear();
-        lastServed = null;
         notifyAll();
     }
 
@@ -199,6 +209,7 @@ final class FairSpeakerQueue<T> {
         if (expired == null) {
             return;
         }
+        boolean removed = false;
         Iterator<Map.Entry<String, ArrayDeque<T>>> iterator = waiting.entrySet().iterator();
         while (iterator.hasNext()) {
             ArrayDeque<T> queue = iterator.next().getValue();
@@ -207,7 +218,61 @@ final class FairSpeakerQueue<T> {
             }
             if (queue.isEmpty()) {
                 iterator.remove();
+                removed = true;
             }
+        }
+        if (removed) {
+            // Backwards, so removing one speaker cannot shift the index of another one still to
+            // check, and the cursor keeps pointing at the speaker that follows the removed one.
+            for (int index = rotation.size() - 1; index >= 0; index--) {
+                if (!waiting.containsKey(rotation.get(index))) {
+                    removeAt(index);
+                }
+            }
+        }
+    }
+
+    /**
+     * Appends the item to its speaker's queue. A speaker that starts talking joins the end of the
+     * rotation; one that still has waiting items keeps its place.
+     */
+    private void enqueue(String speakerKey, T item, boolean front) {
+        ArrayDeque<T> queue = waiting.get(speakerKey);
+        if (queue == null) {
+            queue = new ArrayDeque<>();
+            waiting.put(speakerKey, queue);
+            rotation.add(speakerKey);
+        }
+        if (front) {
+            queue.addFirst(item);
+        } else {
+            queue.addLast(item);
+        }
+    }
+
+    private void removeSpeaker(String speakerKey) {
+        int index = rotation.indexOf(speakerKey);
+        if (index >= 0) {
+            removeAt(index);
+        }
+    }
+
+    /**
+     * Removes the speaker at {@code index} from the waiting map and the rotation. The speaker that
+     * followed it takes its place in the rotation, so the cursor keeps pointing at the next speaker
+     * instead of restarting at the first one.
+     */
+    private void removeAt(int index) {
+        waiting.remove(rotation.remove(index));
+        if (index < rotationCursor) {
+            rotationCursor--;
+        }
+        normalizeCursor();
+    }
+
+    private void normalizeCursor() {
+        if (rotationCursor < 0 || rotationCursor >= rotation.size()) {
+            rotationCursor = 0;
         }
     }
 

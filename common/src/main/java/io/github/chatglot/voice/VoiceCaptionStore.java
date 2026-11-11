@@ -15,6 +15,12 @@ public final class VoiceCaptionStore {
 
     private final Map<String, ArrayDeque<VoiceCaption>> captionsBySpeaker = new HashMap<>();
 
+    /**
+     * Stores the transcript of a finished utterance.
+     *
+     * @return the stored caption, or {@code null} when the ordering rule discarded the utterance
+     *     because a newer caption from the same speaker is already stored
+     */
     public synchronized VoiceCaption add(VoiceUtterance utterance, String originalText, String sourceLanguage, VoiceCaption.State state) {
         VoiceSpeaker speaker = utterance.speaker();
         String key = speakerKey(speaker);

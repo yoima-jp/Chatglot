@@ -101,7 +101,7 @@ Captions are produced after a speaker pauses, not word by word. Someone who keep
 - `/chatglot voice model install <id>`
 - `/chatglot voice model delete <id>`
 - `/chatglot voice record on|off`
-- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, how many local engines are loaded out of the maximum, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped frames, total dropped utterances with the per-stage breakdown: recognition queue full, stale before recognition, stale before translation, translation queue full, and engine rejections, plus rate-limited retries). API keys are never printed.
+- `/chatglot voice status` shows whether voice captions are on, Simple Voice Chat detection and API compatibility, the recognition provider, local model and engine state, how many local engines are loaded out of the maximum, and per-session counters (accepted, rejected, muted, out of range, recognized, translated, dropped frames, total dropped utterances with the per-stage breakdown: recognition queue full, stale before recognition, stale before translation, translation queue full, engine rejections, and captions superseded by a newer utterance, plus rate-limited retries). API keys are never printed.
 
 `/chatglot voice record on` saves each incoming utterance as a WAV file in `<Minecraft game directory>/chatglot/voice-recordings/`; `off` stops recording. Recording stops after 250 WAV files or 256 MiB total. These saved files stay on your PC and are never uploaded by the recording feature; a selected API recognition provider may separately receive audio for transcription.
 

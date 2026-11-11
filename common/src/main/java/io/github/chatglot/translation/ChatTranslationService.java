@@ -6,12 +6,16 @@ import io.github.chatglot.config.ChatglotConfigManager;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,10 +39,26 @@ public final class ChatTranslationService {
     private final TranslationCache translationCache;
     private final TranslationCircuitBreaker circuitBreaker;
     private final ConcurrentHashMap<TranslationKey, CompletableFuture<TranslationResult>> inFlight = new ConcurrentHashMap<>();
+    /**
+     * Voice-lane requests that no chat caller has joined, guarded by {@link #voiceCancellationLock}.
+     * They are the only ones {@link #cancelVoiceTranslations()} may cancel: a request that a chat
+     * caller joined is still needed by the chat path, which shares this in-flight map.
+     */
+    private final Map<TranslationKey, VoiceSubmission> voiceOnlyRequests = new HashMap<>();
+    /**
+     * Guards {@link #voiceOnlyRequests}, {@link #voiceCancellationEpoch}, the registration of a
+     * voice request together with its task, and the commit of a finished result. Sharing one lock
+     * is what makes cancellation reliable: it either runs before a request is registered (and the
+     * stale token rejects it) or it sees the task it has to interrupt, and it can never land
+     * between the "was it cancelled?" check and the cache write.
+     */
+    private final Object voiceCancellationLock = new Object();
     private final Object executorLock = new Object();
     private ExecutorService executor;
     private ExecutorService voiceExecutor;
     private int executorParallelism;
+    // Incremented by every voice cancellation; guarded by voiceCancellationLock.
+    private long voiceCancellationEpoch;
 
     public ChatTranslationService(
         ChatglotConfigManager configManager,
@@ -92,19 +112,35 @@ public final class ChatTranslationService {
         String sourceLanguageHint,
         boolean automatic
     ) {
-        return translate(text, targetLanguage, sourceLanguageHint, automatic, true, Lane.CHAT);
+        return translate(text, targetLanguage, sourceLanguageHint, automatic, true, Lane.CHAT, 0L);
+    }
+
+    /**
+     * Token for the voice lane's current cancellation state. A caller captures it before it checks
+     * whether its own session is still current and passes it to
+     * {@link #translateVoice(String, String, String, long)}; a request whose token was invalidated
+     * meanwhile is refused instead of running for a generation that has already been abandoned.
+     */
+    public long voiceLaneToken() {
+        synchronized (voiceCancellationLock) {
+            return voiceCancellationEpoch;
+        }
     }
 
     /**
      * Translates a voice caption transcript on the voice lane. Cache and in-flight dedup are shared
      * with the chat path, so identical text is still translated once.
+     *
+     * @param voiceToken value of {@link #voiceLaneToken()} captured before the caller decided this
+     *     request was still worth making
      */
     public CompletableFuture<TranslationResult> translateVoice(
         String text,
         String targetLanguage,
-        String sourceLanguageHint
+        String sourceLanguageHint,
+        long voiceToken
     ) {
-        return translate(text, targetLanguage, sourceLanguageHint, true, true, Lane.VOICE);
+        return translate(text, targetLanguage, sourceLanguageHint, true, true, Lane.VOICE, voiceToken);
     }
 
     public CompletableFuture<TranslationResult> translateWithoutCache(
@@ -113,7 +149,7 @@ public final class ChatTranslationService {
         String sourceLanguageHint,
         boolean automatic
     ) {
-        return translate(text, targetLanguage, sourceLanguageHint, automatic, false, Lane.CHAT);
+        return translate(text, targetLanguage, sourceLanguageHint, automatic, false, Lane.CHAT, 0L);
     }
 
     private CompletableFuture<TranslationResult> translate(
@@ -122,7 +158,8 @@ public final class ChatTranslationService {
         String sourceLanguageHint,
         boolean automatic,
         boolean useCache,
-        Lane lane
+        Lane lane,
+        long voiceToken
     ) {
         ChatglotConfig config = configManager.get();
         config.sanitize();
@@ -175,15 +212,35 @@ public final class ChatTranslationService {
                 return CompletableFuture.completedFuture(toResult(cacheKey, cached.orElseThrow()));
             }
         }
-        CompletableFuture<TranslationResult> shared = inFlight.get(key);
-        if (shared != null) {
-            return detached(shared);
-        }
-
-        CompletableFuture<TranslationResult> created = new CompletableFuture<>();
-        shared = inFlight.putIfAbsent(key, created);
-        if (shared != null) {
-            return detached(shared);
+        // Joining and creating happen under the cancellation lock: a chat caller that joins a voice
+        // request must do so before the cancellation selects its targets, otherwise the chat caller
+        // would be handed a future that is about to fail. Every insertion into inFlight is made
+        // here, so a plain put cannot lose a concurrent insert.
+        CompletableFuture<TranslationResult> created;
+        synchronized (voiceCancellationLock) {
+            CompletableFuture<TranslationResult> shared = inFlight.get(key);
+            if (shared != null) {
+                if (lane == Lane.CHAT) {
+                    // A chat caller now waits for this request, so it is no longer voice-only and
+                    // must not be cancelled when voice captions are invalidated.
+                    markChatJoined(key, shared);
+                }
+                return detached(shared);
+            }
+            if (lane == Lane.VOICE && voiceToken != voiceCancellationEpoch) {
+                // The caller captured its token before the invalidation, so this request belongs to
+                // a generation that has already been abandoned.
+                return failed(voiceTranslationCancelled());
+            }
+            created = new CompletableFuture<>();
+            inFlight.put(key, created);
+            if (lane == Lane.VOICE) {
+                // The voice ownership is registered together with the in-flight future, in the same
+                // critical section: registering it afterwards would leave a window in which a chat
+                // caller joins without being recorded, and the later cancellation would then fail
+                // the chat caller's request.
+                voiceOnlyRequests.put(key, new VoiceSubmission(key, created));
+            }
         }
 
         // A request may have filled the persistent cache between the first lookup and this map insertion.
@@ -191,6 +248,7 @@ public final class ChatTranslationService {
             Optional<TranslationCache.Entry> cached = translationCache.get(cacheKey, settings.translationCacheMaxEntries);
             if (cached.isPresent()) {
                 inFlight.remove(key, created);
+                forgetVoiceOnlyRequest(key, created);
                 created.complete(toResult(cacheKey, cached.orElseThrow()));
                 return detached(created);
             }
@@ -208,16 +266,130 @@ public final class ChatTranslationService {
         ExecutorService currentExecutor = lane == Lane.VOICE
             ? ensureVoiceExecutor()
             : ensureExecutor(settings.maxConcurrentTranslations);
-        try {
-            currentExecutor.execute(() -> executeTranslation(
-                key, created, cacheKey, provider, request, config, settings, providerId, useCache
-            ));
-        } catch (RuntimeException e) {
-            completeFailure(key, created, TranslationException.caused(
-                TranslationException.Kind.UNKNOWN, "Translation could not be scheduled.", providerId, e
-            ));
+        Runnable translationTask = () -> executeTranslation(
+            key, created, cacheKey, provider, request, config, settings, providerId, useCache
+        );
+        if (lane == Lane.VOICE) {
+            submitVoiceRequest(key, created, currentExecutor, translationTask, providerId);
+        } else {
+            submitChatRequest(key, created, currentExecutor, translationTask, providerId);
         }
         return detached(created);
+    }
+
+    /**
+     * Cancels the voice lane's outstanding work: queued tasks are dropped, running ones are
+     * interrupted so a blocking provider call aborts, and their futures complete exceptionally.
+     *
+     * <p>Only requests that no chat caller joined are cancelled. The in-flight map is shared with
+     * the chat path, so a chat caller may be waiting for the very same provider request; cancelling
+     * it out from under that caller would fail a chat translation that has nothing to do with
+     * captions. The voice stage releases its own submission slots when these futures complete.
+     *
+     * <p>The selection, the removal from the in-flight map, and the completion all happen under the
+     * same lock as the chat-path join and the result commit. Completing inside the critical section
+     * is what marks the request as cancelled for the commit path: a request selected here can never
+     * see "not done yet" and cache its result afterwards.
+     */
+    public void cancelVoiceTranslations() {
+        synchronized (voiceCancellationLock) {
+            voiceCancellationEpoch++;
+            for (VoiceSubmission submission : new ArrayList<>(voiceOnlyRequests.values())) {
+                if (submission.chatJoined) {
+                    // A chat caller waits for this result, so the request keeps running and stays
+                    // registered: the task hand-off still has to find it.
+                    continue;
+                }
+                voiceOnlyRequests.remove(submission.key, submission);
+                // Taking the request out of the in-flight map is what makes the selection final: a
+                // chat caller that arrives afterwards finds no request to join and starts its own
+                // instead of being handed this doomed one.
+                inFlight.remove(submission.key, submission.shared);
+                submission.shared.completeExceptionally(voiceTranslationCancelled());
+                Future<?> task = submission.task;
+                if (task != null) {
+                    task.cancel(true);
+                }
+            }
+        }
+    }
+
+    /**
+     * Hands the task to the voice executor. The registration made when the request was created is
+     * the authority: if it is gone, the request was cancelled in the meantime and must not reach the
+     * provider. Attaching the task under the same lock means a cancellation either finds no task yet
+     * (and the future is already complete when the task starts) or interrupts the running one.
+     */
+    private void submitVoiceRequest(
+        TranslationKey key,
+        CompletableFuture<TranslationResult> shared,
+        ExecutorService executor,
+        Runnable task,
+        String providerId
+    ) {
+        synchronized (voiceCancellationLock) {
+            VoiceSubmission submission = voiceOnlyRequests.get(key);
+            if (submission == null || submission.shared != shared) {
+                // Cancelled between creation and here; the future is already completed and the
+                // provider must not be called.
+                return;
+            }
+            try {
+                submission.task = executor.submit(task);
+            } catch (RuntimeException error) {
+                voiceOnlyRequests.remove(key, submission);
+                completeFailure(key, shared, TranslationException.caused(
+                    TranslationException.Kind.UNKNOWN, "Translation could not be scheduled.", providerId, error
+                ));
+            }
+        }
+    }
+
+    private void submitChatRequest(
+        TranslationKey key,
+        CompletableFuture<TranslationResult> shared,
+        ExecutorService executor,
+        Runnable task,
+        String providerId
+    ) {
+        try {
+            executor.execute(task);
+        } catch (RuntimeException error) {
+            completeFailure(key, shared, TranslationException.caused(
+                TranslationException.Kind.UNKNOWN, "Translation could not be scheduled.", providerId, error
+            ));
+        }
+    }
+
+    /**
+     * Records that a chat caller now waits for this request. The registration stays in place so the
+     * task hand-off still finds it, but the cancellation skips it: failing it would break a chat
+     * translation that has nothing to do with captions.
+     *
+     * <p>The caller holds {@link #voiceCancellationLock}, in the same critical section that looked
+     * the shared future up.
+     */
+    private void markChatJoined(TranslationKey key, CompletableFuture<TranslationResult> shared) {
+        VoiceSubmission submission = voiceOnlyRequests.get(key);
+        if (submission != null && submission.shared == shared) {
+            submission.chatJoined = true;
+        }
+    }
+
+    /** Drops the voice-only registration of a request that completed or was cancelled. */
+    private void forgetVoiceOnlyRequest(TranslationKey key, CompletableFuture<TranslationResult> shared) {
+        synchronized (voiceCancellationLock) {
+            VoiceSubmission submission = voiceOnlyRequests.get(key);
+            if (submission != null && submission.shared == shared) {
+                voiceOnlyRequests.remove(key);
+            }
+        }
+    }
+
+    private static TranslationException voiceTranslationCancelled() {
+        return TranslationException.classified(
+            TranslationException.Kind.UNKNOWN, "Voice caption translation was cancelled.", null
+        );
     }
 
     private void executeTranslation(
@@ -236,6 +408,10 @@ public final class ChatTranslationService {
         int retriesUsed = 0;
         ChatglotConfig attemptConfig = config;
         while (true) {
+            if (shared.isDone()) {
+                // The voice lane cancelled this request while it was queued or retrying.
+                return;
+            }
             if (request.automatic()) {
                 Optional<TranslationException> breakerFailure = circuitBreaker.failureIfBlocked(providerId, identityConfig);
                 if (breakerFailure.isPresent()) {
@@ -246,22 +422,18 @@ public final class ChatTranslationService {
             try {
                 TranslationResult result = provider.translate(request, attemptConfig, configDir, gameDir);
                 circuitBreaker.recordSuccess(providerId);
-                if (useCache && config.translationCacheEnabled && result != null
-                    && result.translatedText() != null && !result.translatedText().isBlank()) {
-                    translationCache.put(
-                        cacheKey,
-                        new TranslationCache.Entry(
-                            result.translatedText(),
-                            result.detectedSourceLanguage() == null ? "" : result.detectedSourceLanguage(),
-                            System.currentTimeMillis()
-                        ),
-                        config.translationCacheMaxEntries
-                    );
+                if (!commitResult(key, shared, cacheKey, result, config, useCache)) {
+                    // Cancelled while the provider was answering: the result belongs to a caption
+                    // that will never be shown, so it must not be cached.
+                    return;
                 }
-                inFlight.remove(key, shared);
-                shared.complete(result);
                 return;
             } catch (TranslationException exception) {
+                if (shared.isDone()) {
+                    // The interrupt of a cancelled request surfaces as a provider failure; it must
+                    // not reach the breaker or start a retry.
+                    return;
+                }
                 TranslationException failure = exception.providerId() == null
                     ? exception.withProviderId(providerId)
                     : exception;
@@ -320,12 +492,54 @@ public final class ChatTranslationService {
         }
     }
 
+    /**
+     * Caches and publishes a finished result, unless the request was cancelled meanwhile.
+     *
+     * <p>The "was it cancelled?" check, the cache write, and the removal from the in-flight map
+     * share the cancellation lock, so a cancellation cannot land between the check and the write
+     * and leave the result of an abandoned request in the cache. The completion itself stays
+     * outside the lock so dependent callbacks never run while cancellation waits for it.
+     *
+     * @return false when the request had already been cancelled
+     */
+    private boolean commitResult(
+        TranslationKey key,
+        CompletableFuture<TranslationResult> shared,
+        TranslationCache.Key cacheKey,
+        TranslationResult result,
+        ChatglotConfig config,
+        boolean useCache
+    ) {
+        synchronized (voiceCancellationLock) {
+            if (shared.isDone()) {
+                return false;
+            }
+            if (useCache && config.translationCacheEnabled && result != null
+                && result.translatedText() != null && !result.translatedText().isBlank()) {
+                translationCache.put(
+                    cacheKey,
+                    new TranslationCache.Entry(
+                        result.translatedText(),
+                        result.detectedSourceLanguage() == null ? "" : result.detectedSourceLanguage(),
+                        System.currentTimeMillis()
+                    ),
+                    config.translationCacheMaxEntries
+                );
+            }
+            inFlight.remove(key, shared);
+            forgetVoiceOnlyRequest(key, shared);
+        }
+        shared.complete(result);
+        return true;
+    }
+
     private void completeFailure(
         TranslationKey key,
         CompletableFuture<TranslationResult> shared,
         TranslationException failure
     ) {
         inFlight.remove(key, shared);
+        forgetVoiceOnlyRequest(key, shared);
         shared.completeExceptionally(failure);
     }
 
@@ -477,6 +691,24 @@ public final class ChatTranslationService {
     private enum Lane {
         CHAT,
         VOICE
+    }
+
+    /**
+     * A voice-lane request together with the task that runs it. Every field is guarded by
+     * {@link #voiceCancellationLock}.
+     */
+    private static final class VoiceSubmission {
+        private final TranslationKey key;
+        private final CompletableFuture<TranslationResult> shared;
+        private Future<?> task;
+        // Set when a chat caller joins the request; it then belongs to the chat path as well and
+        // must not be cancelled.
+        private boolean chatJoined;
+
+        private VoiceSubmission(TranslationKey key, CompletableFuture<TranslationResult> shared) {
+            this.key = key;
+            this.shared = shared;
+        }
     }
 
     private static final class ChatglotThreadFactory implements ThreadFactory {

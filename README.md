@@ -87,7 +87,14 @@ Parakeet TDT 0.6B v3 is NVIDIA's [parakeet-tdt-0.6b-v3](https://huggingface.co/n
 - **Gemini API** uses your configured Gemini API key and speech model.
 - **Speech language** is a dropdown with **Auto** and every language the bundled Whisper models accept as a hint. A selected language is stored as a language code and used as a recognition hint; choose **Auto** to let supported models detect it. SenseVoice offers its own five languages plus Auto, and models that take no hint (Omnilingual, Parakeet) hide the row.
 
-The **Caption display** setting chooses **Above player** or **HUD only**. Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
+The **Caption display** setting chooses one of four modes:
+
+- **Above player (HUD if not visible)** (default): the caption is drawn above the speaker's head; speakers that are not rendered (off screen, too far away, or hidden behind a wall where the name tag is not drawn) fall back to the HUD.
+- **Above player only**: the caption is drawn above the speaker's head only and never appears on the HUD, so an unrendered speaker's caption is not shown at all.
+- **Above player and HUD**: every caption is drawn above its speaker's head and listed on the HUD at the same time.
+- **HUD only**: every caption is listed on the HUD and nothing is drawn in the world.
+
+Caption duration is 2–20 seconds (6 by default); **Show original transcript** and **Translate captions** are enabled by default.
 
 Above-player captions prioritize the newest utterance and its translation; the original transcript uses any remaining rows. Long text is shortened with an ellipsis when it exceeds the display limit.
 

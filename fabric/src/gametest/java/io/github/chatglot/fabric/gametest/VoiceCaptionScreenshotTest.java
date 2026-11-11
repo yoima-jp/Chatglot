@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -77,8 +78,14 @@ public final class VoiceCaptionScreenshotTest {
             LOGGER.info("VOICE_E2E_SVC_SKIP: Simple Voice Chat is absent; dev runtime linkage and entrypoint absence are covered by this run.");
         }
 
-        createRenderingScreenshots(context);
-        createSettingsScreenshot(context, svcLoaded, modelInstalled);
+        try {
+            createRenderingScreenshots(context);
+            createSettingsScreenshot(context, svcLoaded, modelInstalled);
+        } catch (RuntimeException | Error failure) {
+            // A failing client shutdown can swallow the framework's report, so log the cause here first.
+            LOGGER.error("VOICE_E2E_SCREENSHOT_FAILURE: the screenshot flow stopped before completion.", failure);
+            throw failure;
+        }
         if (svcLoaded) {
             // Let Simple Voice Chat's connection workers settle before the test closes the integrated server.
             context.waitTicks(20);
@@ -422,13 +429,7 @@ public final class VoiceCaptionScreenshotTest {
         var service = ChatglotRuntime.get().voiceCaptionService();
         service.captions().clear();
         RemotePlayer remote = context.computeOnClient(client -> {
-            Vec3 look = client.player.getLookAngle();
-            Vec3 horizontal = new Vec3(look.x, 0, look.z);
-            if (horizontal.lengthSqr() < 0.001D) {
-                horizontal = new Vec3(0, 0, 1);
-            }
-            horizontal = horizontal.normalize();
-            Vec3 position = client.player.position().add(horizontal.scale(4.0D));
+            Vec3 position = horizontalOffsetFromPlayer(client, 4.0D);
             RemotePlayer player = new RemotePlayer(client.level, new GameProfile(SCREENSHOT_PLAYER_ID, "Mika"));
             player.setId(1_500_001);
             player.setPos(position.x, client.player.getY(), position.z);
@@ -441,18 +442,13 @@ public final class VoiceCaptionScreenshotTest {
         setDisplay(context, "above_head");
         context.waitTicks(8);
         context.takeScreenshot("voice-01-above-head-japanese");
-        boolean aboveHeadRendered = context.computeOnClient(client -> VoiceCaptionRenderer.wasRenderedRecently(
-            remote.getUUID(), System.currentTimeMillis()
-        ));
-        if (!aboveHeadRendered) {
+        if (!worldCaptionRendered(context, remote.getUUID())) {
             throw new AssertionError("The visible remote player's caption was not submitted above the name tag.");
         }
 
         setDisplay(context, "hud_only");
         context.waitTicks(25);
-        boolean hudOnlyHasNoWorldRender = !context.computeOnClient(client -> VoiceCaptionRenderer.wasRenderedRecently(
-            remote.getUUID(), System.currentTimeMillis()
-        ));
+        boolean hudOnlyHasNoWorldRender = !worldCaptionRendered(context, remote.getUUID());
         context.takeScreenshot("voice-02-hud-only");
         if (!hudOnlyHasNoWorldRender) {
             throw new AssertionError("HUD-only mode submitted a caption above the player's head.");
@@ -466,9 +462,7 @@ public final class VoiceCaptionScreenshotTest {
         context.takeScreenshot("voice-03-long-text-wrap");
 
         context.runOnClient(client -> {
-            Vec3 look = client.player.getLookAngle();
-            Vec3 horizontal = new Vec3(look.x, 0, look.z).normalize();
-            Vec3 outside = client.player.position().subtract(horizontal.scale(12.0D));
+            Vec3 outside = horizontalOffsetFromPlayer(client, -12.0D);
             remote.setPos(outside.x, client.player.getY(), outside.z);
         });
         context.waitTicks(25);
@@ -476,6 +470,66 @@ public final class VoiceCaptionScreenshotTest {
             throw new AssertionError("The out-of-view test caption disappeared from the store.");
         }
         context.takeScreenshot("voice-04-out-of-view-hud");
+
+        // Fresh captions so the caption lifetime covers the four display-mode captures that follow.
+        service.captions().clear();
+        putCaption(remote.getUUID(), "Hello. I'm nearby.", "こんにちは。近くにいます。");
+
+        setDisplay(context, "above_head_only");
+        context.waitTicks(25);
+        context.takeScreenshot("voice-05-above-head-only-out-of-view");
+        if (worldCaptionRendered(context, remote.getUUID()) || hudCaptionRendered(context, remote.getUUID())) {
+            throw new AssertionError("Above-player-only mode drew an out-of-view caption above the head or on the HUD.");
+        }
+
+        setDisplay(context, "above_head_and_hud");
+        context.waitTicks(25);
+        context.takeScreenshot("voice-06-above-head-and-hud-out-of-view");
+        if (worldCaptionRendered(context, remote.getUUID()) || !hudCaptionRendered(context, remote.getUUID())) {
+            throw new AssertionError("Above-player-and-HUD mode did not list the out-of-view caption on the HUD.");
+        }
+
+        context.runOnClient(client -> {
+            Vec3 front = horizontalOffsetFromPlayer(client, 4.0D);
+            remote.setPos(front.x, client.player.getY(), front.z);
+        });
+        setDisplay(context, "above_head_only");
+        context.waitTicks(8);
+        context.takeScreenshot("voice-07-above-head-only-visible");
+        if (!worldCaptionRendered(context, remote.getUUID()) || hudCaptionRendered(context, remote.getUUID())) {
+            throw new AssertionError("Above-player-only mode must draw the visible caption above the head and not on the HUD.");
+        }
+
+        setDisplay(context, "above_head_and_hud");
+        context.waitTicks(8);
+        context.takeScreenshot("voice-08-above-head-and-hud-visible");
+        if (!worldCaptionRendered(context, remote.getUUID()) || !hudCaptionRendered(context, remote.getUUID())) {
+            throw new AssertionError("Above-player-and-HUD mode must draw the visible caption above the head and on the HUD.");
+        }
+    }
+
+    private static Vec3 horizontalOffsetFromPlayer(Minecraft client, double distance) {
+        Vec3 look = client.player.getLookAngle();
+        Vec3 horizontal = new Vec3(look.x, 0, look.z);
+        if (horizontal.lengthSqr() < 0.001D) {
+            horizontal = new Vec3(0, 0, 1);
+        }
+        return client.player.position().add(horizontal.normalize().scale(distance));
+    }
+
+    private static boolean worldCaptionRendered(ClientGameTestContext context, UUID entityId) {
+        return context.computeOnClient(client -> VoiceCaptionRenderer.wasRenderedRecently(
+            entityId, System.currentTimeMillis()
+        ));
+    }
+
+    private static boolean hudCaptionRendered(ClientGameTestContext context, UUID entityId) {
+        return context.computeOnClient(client -> {
+            ChatglotConfig config = ChatglotRuntime.get().configManager().get();
+            long now = System.currentTimeMillis();
+            return ChatglotRuntime.get().voiceCaptionService().captions().captionsForEntity(entityId).stream()
+                .anyMatch(caption -> VoiceCaptionRenderer.shouldRenderInHud(caption, config, now));
+        });
     }
 
     private static void putCaption(UUID entityId, String original, String translated) {
@@ -524,26 +578,24 @@ public final class VoiceCaptionScreenshotTest {
             new SettingsViewport(1280, 720, 0, 3, "guiAuto3")
         );
         for (SettingsViewport viewport : viewports) {
-            Screen installedScreen = openSettingsScreen(context, viewport, "local", MODEL_ID, true);
-            selectVoiceCategory(context, installedScreen);
-            assertVoiceSettingsState(context, installedScreen, "local", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "local-installed");
+            Screen screen = openSettingsScreen(context, viewport, "local", MODEL_ID, true);
+            selectVoiceCategory(context, screen);
+            assertVoiceSettingsState(context, screen, "local", true, true);
+            captureEveryVoiceSettingsRow(context, screen, viewport, "local-installed");
 
-            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "openai_compatible");
-            context.waitTicks(3);
-            assertVoiceSettingsState(context, installedScreen, "openai_compatible", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "openai-compatible");
+            screen = changeVoiceProvider(context, screen, "openai_compatible");
+            assertVoiceSettingsState(context, screen, "openai_compatible", true, true);
+            captureEveryVoiceSettingsRow(context, screen, viewport, "openai-compatible");
 
-            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "gemini");
-            context.waitTicks(3);
-            assertVoiceSettingsState(context, installedScreen, "gemini", true, true);
-            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "gemini");
+            screen = changeVoiceProvider(context, screen, "gemini");
+            assertVoiceSettingsState(context, screen, "gemini", true, true);
+            captureEveryVoiceSettingsRow(context, screen, viewport, "gemini");
 
-            setVoiceOptionDraft(context, installedScreen, "voice_recognition_provider", "local");
-            setVoiceOptionDraft(context, installedScreen, "voice_captions_enabled", false);
+            screen = changeVoiceProvider(context, screen, "local");
+            setVoiceOptionDraft(context, screen, "voice_captions_enabled", false);
             context.waitTicks(3);
-            assertVoiceSettingsState(context, installedScreen, "local", true, false);
-            captureEveryVoiceSettingsRow(context, installedScreen, viewport, "captions-disabled");
+            assertVoiceSettingsState(context, screen, "local", true, false);
+            captureEveryVoiceSettingsRow(context, screen, viewport, "captions-disabled");
             context.runOnClient(client -> client.gui.setScreen(null));
 
             Screen notInstalledScreen = openSettingsScreen(context, viewport, "local", uninstalledModelId, true);
@@ -553,6 +605,172 @@ public final class VoiceCaptionScreenshotTest {
             context.runOnClient(client -> client.gui.setScreen(null));
         }
         LOGGER.info("VOICE_E2E_SETTINGS_OK: checked all five settings states at 1920x1080 GUI scales 2 and 3, and 1280x720 GUI scale 2 and Auto (effective scale 3). The 1920x1080 Auto layout duplicates GUI scale 2 in ModDeck and was skipped.");
+        captureDropdownLabelConditions(context);
+    }
+
+    /**
+     * Captures the voice tab's selector values under the conditions that could make ModDeck's
+     * bundled font render only the first character of a dropdown value. The screenshots are
+     * inspected by hand, so this records evidence instead of asserting on pixels.
+     *
+     * <p>Two conditions from the investigation list cannot be captured here:</p>
+     * <ul>
+     *   <li>ModDeck's UI-scale selector: this pinned ModDeck build (0.1.0-mc26.3) has none. The only
+     *   selector at the top right is the theme selector, and {@code uiScale} is derived from the
+     *   logical width ({@code < 760 -> 0.5}), so the 1280x720 capture below is the only way to reach
+     *   the other scale. If a later ModDeck adds a UI-scale widget, click it at the same spot.</li>
+     *   <li>Full resource reload (F3+T) and the language switch: both need
+     *   {@code Minecraft.reloadResourcePacks()} with this screen open, which aborted the client with
+     *   NTSTATUS 0xC0000409 twice (no hs_err or crash report) in this environment. The texture/font
+     *   atlas reload below covers the font side of that condition; reproduce the full reload by hand
+     *   with F3+T on the voice tab, or by switching the language in Options with the screen open.</li>
+     * </ul>
+     *
+     * <p>Result of the last inspected SVC-enabled run: the clipping did not reproduce. Every capture
+     * rendered the full value text, including the long label 「頭上とHUDの両方」, in
+     * {@code build/run/clientGameTest/screenshots/}: 0057_voice-dropdown-01-first-frame,
+     * 0058_voice-dropdown-02-after-1s, 0059_voice-dropdown-03-after-provider-change,
+     * 0060_voice-dropdown-04-top-right-selector-open,
+     * 0061_voice-dropdown-05-after-top-right-selector-change,
+     * 0062_voice-dropdown-06-ui-scale-half (1280x720) and
+     * 0063_voice-dropdown-07-after-font-atlas-reload. The run task recreates the run directory, so
+     * these files only exist after an SVC-enabled run.</p>
+     */
+    private static void captureDropdownLabelConditions(ClientGameTestContext context) {
+        long startedAt = System.currentTimeMillis();
+        SettingsViewport viewport = new SettingsViewport(1920, 1080, 2, 2, "gui2");
+        Screen screen = openSettingsScreen(context, viewport, "local", MODEL_ID, true, 0);
+        selectVoiceCategory(context, screen);
+        scrollToVoiceOption(context, screen, "voice_caption_display");
+        context.takeScreenshot("voice-dropdown-01-first-frame");
+        context.waitTicks(20);
+        context.takeScreenshot("voice-dropdown-02-after-1s");
+
+        // Chatglot rebuilds and re-registers its definition when the recognition provider changes.
+        screen = changeVoiceProvider(context, screen, "openai_compatible");
+        scrollToVoiceOption(context, screen, "voice_caption_display");
+        context.takeScreenshot("voice-dropdown-03-after-provider-change");
+
+        // The top-right selector is the theme selector in this build; changing it rebuilds every widget.
+        clickTopRightSelector(context, screen, 22);
+        context.waitTicks(2);
+        context.takeScreenshot("voice-dropdown-04-top-right-selector-open");
+        clickTopRightSelector(context, screen, 8 + 28 + 3 + 25 + 12);
+        context.waitTicks(5);
+        context.takeScreenshot("voice-dropdown-05-after-top-right-selector-change");
+        clickTopRightSelector(context, screen, 22);
+        context.waitTicks(2);
+        clickTopRightSelector(context, screen, 8 + 28 + 3 + 12);
+        context.waitTicks(2);
+
+        // ModDeck derives its UI scale from the logical width (0.5 below 760 pixels), so a smaller
+        // window exercises the other scale with the same labels.
+        context.getInput().resizeWindow(1280, 720);
+        context.waitTicks(5);
+        Screen small = activeScreen(context);
+        if (small != null) {
+            selectVoiceCategory(context, small);
+            scrollToVoiceOption(context, small, "voice_caption_display");
+            context.takeScreenshot("voice-dropdown-06-ui-scale-half");
+        }
+        context.getInput().resizeWindow(1920, 1080);
+        context.waitTicks(5);
+        Screen restored = activeScreen(context);
+        if (restored != null) {
+            selectVoiceCategory(context, restored);
+            scrollToVoiceOption(context, restored, "voice_caption_display");
+        }
+
+        // Rebuild the font atlas under the open screen: DeckFonts.ui() resolves its FontSet lazily, so a
+        // stale glyph set is the only mechanism that would differ from the row labels.
+        long reloadStartedAt = System.currentTimeMillis();
+        if (reloadFontAtlas(context)) {
+            Screen reloaded = activeScreen(context);
+            if (reloaded == null) {
+                reloaded = openSettingsScreen(context, viewport, "openai_compatible", MODEL_ID, true, 0);
+            }
+            selectVoiceCategory(context, reloaded);
+            scrollToVoiceOption(context, reloaded, "voice_caption_display");
+            context.takeScreenshot("voice-dropdown-07-after-font-atlas-reload");
+            LOGGER.info("VOICE_E2E_DROPDOWN_FONT_RELOAD: font atlas reload took {} ms",
+                System.currentTimeMillis() - reloadStartedAt);
+        }
+
+        context.runOnClient(client -> client.gui.setScreen(null));
+        LOGGER.info("VOICE_E2E_DROPDOWN_CAPTURES: captured the dropdown label conditions in {} ms",
+            System.currentTimeMillis() - startedAt);
+    }
+
+    /** Reloads Minecraft's texture atlases, including the font glyph atlas, without a resource reload. */
+    private static boolean reloadFontAtlas(ClientGameTestContext context) {
+        CompletableFuture<Void> reload = context.computeOnClient(client -> {
+            try {
+                return client.delayTextureReload();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("VOICE_E2E_DROPDOWN_FONT_RELOAD_SKIP: {}", failure.toString());
+                return null;
+            }
+        });
+        if (reload == null) {
+            return false;
+        }
+        for (int tick = 0; tick < 200 && !reload.isDone(); tick++) {
+            context.waitTick();
+        }
+        if (!reload.isDone()) {
+            LOGGER.warn("VOICE_E2E_DROPDOWN_FONT_RELOAD_SKIP: the texture reload did not finish within 200 ticks.");
+            return false;
+        }
+        // The reload paints a loading overlay over the screen; wait for it to be removed.
+        for (int tick = 0; tick < 100; tick++) {
+            if (context.computeOnClient(client -> client.gui.overlay() == null)) {
+                break;
+            }
+            context.waitTick();
+        }
+        context.waitTicks(3);
+        return true;
+    }
+
+    /** Scrolls the voice list so the requested option sits at the top of the visible rows. */
+    private static void scrollToVoiceOption(ClientGameTestContext context, Screen screen, String optionId) {
+        int offset = context.computeOnClient(client -> {
+            requireActiveScreen(client, screen);
+            List<?> options = screenListField(screen, "renderedOptions");
+            List<?> rowHeights = screenListField(screen, "renderedRowHeights");
+            int rowTop = 0;
+            for (int index = 0; index < options.size(); index++) {
+                if (optionId.equals(((ConfigOption<?>) options.get(index)).id())) {
+                    return Math.min(rowTop, settingsPageState(screen).maxScrollOffset());
+                }
+                rowTop += (Integer) rowHeights.get(index);
+            }
+            throw new AssertionError("ModDeck did not render the voice option " + optionId);
+        });
+        context.runOnClient(client -> setScreenIntField(
+            requireActiveScreen(client, screen), "scrollOffset", offset
+        ));
+        context.waitTicks(2);
+    }
+
+    private static Screen activeScreen(ClientGameTestContext context) {
+        return context.computeOnClient(client -> client.gui.screen());
+    }
+
+    private static void clickTopRightSelector(ClientGameTestContext context, Screen screen, int uiY) {
+        if (screen == null) {
+            return;
+        }
+        double[] target = context.computeOnClient(client -> {
+            float uiScale = screenFloatField(screen, "uiScale");
+            int uiWidth = Math.round(client.getWindow().getGuiScaledWidth() / uiScale);
+            return new double[] {(uiWidth - 98) * uiScale, uiY * uiScale};
+        });
+        context.runOnClient(client -> screen.mouseClicked(
+            new MouseButtonEvent(target[0], target[1],
+                new MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT, 0)),
+            false
+        ));
     }
 
     private static Screen openSettingsScreen(
@@ -562,9 +780,20 @@ public final class VoiceCaptionScreenshotTest {
         String localModelId,
         boolean captionsEnabled
     ) {
+        return openSettingsScreen(context, viewport, provider, localModelId, captionsEnabled, 8);
+    }
+
+    private static Screen openSettingsScreen(
+        ClientGameTestContext context,
+        SettingsViewport viewport,
+        String provider,
+        String localModelId,
+        boolean captionsEnabled,
+        int settleTicks
+    ) {
         context.getInput().resizeWindow(viewport.windowWidth(), viewport.windowHeight());
         context.waitTicks(2);
-        Screen configScreen = context.computeOnClient(client -> {
+        Screen created = context.computeOnClient(client -> {
             client.gui.setScreen(null);
             ChatglotRuntime runtime = ChatglotRuntime.get();
             ChatglotConfig config = runtime.configManager().get();
@@ -579,8 +808,19 @@ public final class VoiceCaptionScreenshotTest {
             client.options.save();
             return ModDeckApi.createConfigScreen("chatglot", client.gui.screen());
         });
-        context.runOnClient(client -> client.setScreenAndShow(configScreen));
-        context.waitTicks(8);
+        context.runOnClient(client -> client.setScreenAndShow(created));
+        context.waitTicks(settleTicks);
+        // Chatglot rebuilds its screen when the model status changes, so follow a replacement instead of going stale.
+        Screen active = activeScreen(context);
+        if (active == null) {
+            throw new AssertionError("The config screen closed right after opening at "
+                + viewport.windowWidth() + "x" + viewport.windowHeight() + " " + viewport.scaleName());
+        }
+        if (active != created) {
+            LOGGER.info("VOICE_E2E_SETTINGS_REBUILD: the config screen was replaced after opening at {}x{} {}.",
+                viewport.windowWidth(), viewport.windowHeight(), viewport.scaleName());
+        }
+        Screen configScreen = active;
         context.computeOnClient(client -> {
             requireActiveScreen(client, configScreen);
             int effectiveGuiScale = (int) Math.round(client.getWindow().getGuiScale());
@@ -730,6 +970,24 @@ public final class VoiceCaptionScreenshotTest {
             ConfigOption<?> option = option(voiceCategory(selectedDefinition(requireActiveScreen(client, configScreen))), optionId);
             setOptionDraft(option, value);
         });
+    }
+
+    /**
+     * Changes the recognition provider and returns the screen to keep inspecting. Chatglot rebuilds and
+     * re-registers its config screen from the provider's change callback, so the previous screen goes stale.
+     */
+    private static Screen changeVoiceProvider(ClientGameTestContext context, Screen configScreen, String provider) {
+        setVoiceOptionDraft(context, configScreen, "voice_recognition_provider", provider);
+        context.waitTicks(3);
+        Screen rebuilt = activeScreen(context);
+        if (rebuilt == null) {
+            throw new AssertionError("The config screen closed while changing the recognition provider to " + provider);
+        }
+        if (rebuilt != configScreen) {
+            LOGGER.info("VOICE_E2E_SETTINGS_REBUILD: provider={} rebuilt the config screen.", provider);
+            selectVoiceCategory(context, rebuilt);
+        }
+        return rebuilt;
     }
 
     @SuppressWarnings("unchecked")

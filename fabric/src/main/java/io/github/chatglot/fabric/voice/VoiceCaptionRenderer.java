@@ -62,7 +62,7 @@ public final class VoiceCaptionRenderer {
         }
 
         ChatglotConfig config = ChatglotRuntime.get().configManager().get();
-        if (!config.enabled || !config.voiceCaptionsEnabled || !isAboveHead(config)) {
+        if (!config.enabled || !config.voiceCaptionsEnabled || !showsAboveHead(config)) {
             return VoiceCaptionRenderData.EMPTY;
         }
 
@@ -114,7 +114,7 @@ public final class VoiceCaptionRenderer {
             return;
         }
         ChatglotConfig config = ChatglotRuntime.get().configManager().get();
-        if (!config.enabled || !config.voiceCaptionsEnabled || !isAboveHead(config)
+        if (!config.enabled || !config.voiceCaptionsEnabled || !showsAboveHead(config)
             || state.distanceToCameraSq >= data.nameTagDistance() * data.nameTagDistance()) {
             return;
         }
@@ -165,8 +165,11 @@ public final class VoiceCaptionRenderer {
         pruneRenderedEntries(now);
     }
 
-    public static boolean isAboveHead(ChatglotConfig config) {
-        return "above_head".equals(config.voiceCaptionDisplay);
+    public static boolean showsAboveHead(ChatglotConfig config) {
+        return switch (config.voiceCaptionDisplay) {
+            case "above_head", "above_head_only", "above_head_and_hud" -> true;
+            default -> false;
+        };
     }
 
     public static boolean isActive(VoiceCaption caption, long now, long durationMillis) {
@@ -188,11 +191,16 @@ public final class VoiceCaptionRenderer {
     }
 
     public static boolean shouldRenderInHud(VoiceCaption caption, ChatglotConfig config, long now) {
-        if (!isAboveHead(config) || caption.entityId() == null) {
-            return true;
-        }
-        long age = now - caption.createdAtMillis();
-        return age >= HUD_FALLBACK_MILLIS && !wasRenderedRecently(caption.entityId(), now);
+        return switch (config.voiceCaptionDisplay) {
+            // Every caption is listed on the HUD regardless of whether its speaker is rendered.
+            case "hud_only", "above_head_and_hud" -> true;
+            // The HUD never duplicates a caption whose speaker is drawn above the head.
+            case "above_head_only" -> false;
+            // above_head: only speakers without a world-space caption fall back to the HUD.
+            default -> caption.entityId() == null
+                || (now - caption.createdAtMillis() >= HUD_FALLBACK_MILLIS
+                    && !wasRenderedRecently(caption.entityId(), now));
+        };
     }
 
     private static List<CaptionLine> layout(Font font, VoiceCaptionRenderData data, long now) {

@@ -4,8 +4,10 @@ import com.mojang.authlib.GameProfile;
 import com.yoima.moddeck.api.ModDeckApi;
 import com.yoima.moddeck.api.ConfigCategory;
 import com.yoima.moddeck.api.ConfigDefinition;
+import com.yoima.moddeck.api.ConfigRegistry;
 import com.yoima.moddeck.api.OptionPresentation;
 import com.yoima.moddeck.api.option.ConfigOption;
+import io.github.chatglot.ChatglotConstants;
 import io.github.chatglot.ChatglotRuntime;
 import io.github.chatglot.config.ChatglotConfig;
 import io.github.chatglot.moddeck.ChatglotModDeckConfig;
@@ -605,7 +607,77 @@ public final class VoiceCaptionScreenshotTest {
             context.runOnClient(client -> client.gui.setScreen(null));
         }
         LOGGER.info("VOICE_E2E_SETTINGS_OK: checked all five settings states at 1920x1080 GUI scales 2 and 3, and 1280x720 GUI scale 2 and Auto (effective scale 3). The 1920x1080 Auto layout duplicates GUI scale 2 in ModDeck and was skipped.");
+        verifyRefreshKeepsScreenState(context);
         captureDropdownLabelConditions(context);
+    }
+
+    /**
+     * Rebuilds the config screen from Chatglot's own refresh path while the voice category is
+     * selected, and asserts that the replacement keeps the tab, the scroll position and the
+     * original parent. The workaround behind this reads private ModDeck fields, so a ModDeck
+     * upgrade that renames one of them would otherwise degrade silently.
+     */
+    private static void verifyRefreshKeepsScreenState(ClientGameTestContext context) {
+        SettingsViewport viewport = new SettingsViewport(1920, 1080, 2, 2, "gui2");
+        // A plain screen stands in for the vanilla screen the player came from. It is never shown;
+        // ModDeck only has to hand it back when the config screen closes.
+        Screen parent = context.computeOnClient(client -> new RefreshParentScreen());
+        Screen screen = openSettingsScreen(context, viewport, "local", MODEL_ID, true, 8, parent);
+        selectVoiceCategory(context, screen);
+        scrollToVoiceOption(context, screen, "voice_caption_display");
+        int scrollOffset = context.computeOnClient(client -> screenIntField(
+            requireActiveScreen(client, screen), "scrollOffset"
+        ));
+        if (scrollOffset <= 0) {
+            throw new AssertionError("The voice settings list did not scroll, so the refresh check cannot "
+                + "verify the scroll position.");
+        }
+
+        // Changing the recognition provider runs Chatglot's refresh callback, which rebuilds the screen.
+        setVoiceOptionDraft(context, screen, "voice_recognition_provider", "openai_compatible");
+        context.waitTicks(3);
+        Screen rebuilt = activeScreen(context);
+        if (rebuilt == null) {
+            throw new AssertionError("The config screen closed while the recognition provider changed.");
+        }
+        if (rebuilt == screen) {
+            throw new AssertionError("The recognition-provider change did not rebuild the config screen.");
+        }
+        String categoryId = context.computeOnClient(client -> activeCategoryId(requireActiveScreen(client, rebuilt)));
+        if (!"voice_captions".equals(categoryId)) {
+            throw new AssertionError("The rebuilt config screen lost the voice category; selected=" + categoryId);
+        }
+        Screen rebuiltParent = context.computeOnClient(client -> screenParent(requireActiveScreen(client, rebuilt)));
+        if (rebuiltParent != parent) {
+            throw new AssertionError("The rebuilt config screen replaced its parent; expected=" + parent
+                + ", actual=" + rebuiltParent);
+        }
+        int expectedScrollOffset = context.computeOnClient(client ->
+            Math.min(scrollOffset, settingsPageState(requireActiveScreen(client, rebuilt)).maxScrollOffset())
+        );
+        int rebuiltScrollOffset = context.computeOnClient(client -> screenIntField(
+            requireActiveScreen(client, rebuilt), "scrollOffset"
+        ));
+        if (rebuiltScrollOffset != expectedScrollOffset) {
+            throw new AssertionError("The rebuilt config screen did not keep the scroll position; expected="
+                + expectedScrollOffset + ", actual=" + rebuiltScrollOffset);
+        }
+        LOGGER.info("VOICE_E2E_REFRESH_OK: category={}, scrollOffset={}, parent={}",
+            categoryId, rebuiltScrollOffset, rebuiltParent);
+
+        // A refresh that runs after the player closed the screen must not reopen it.
+        context.runOnClient(client -> client.gui.setScreen(null));
+        context.waitTicks(2);
+        context.runOnClient(client -> {
+            ConfigDefinition definition = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElseThrow();
+            setOptionDraft(option(voiceCategory(definition), "voice_recognition_provider"), "gemini");
+        });
+        context.waitTicks(3);
+        Screen reopened = activeScreen(context);
+        if (reopened != null) {
+            throw new AssertionError("A Chatglot refresh reopened the config screen after the player closed it: " + reopened);
+        }
+        LOGGER.info("VOICE_E2E_REFRESH_CLOSED_OK: a refresh with no config screen open left the screen closed.");
     }
 
     /**
@@ -791,6 +863,19 @@ public final class VoiceCaptionScreenshotTest {
         boolean captionsEnabled,
         int settleTicks
     ) {
+        return openSettingsScreen(context, viewport, provider, localModelId, captionsEnabled, settleTicks, null);
+    }
+
+    /** Opens the config screen with an explicit parent; {@code null} means "opened in game". */
+    private static Screen openSettingsScreen(
+        ClientGameTestContext context,
+        SettingsViewport viewport,
+        String provider,
+        String localModelId,
+        boolean captionsEnabled,
+        int settleTicks,
+        Screen parent
+    ) {
         context.getInput().resizeWindow(viewport.windowWidth(), viewport.windowHeight());
         context.waitTicks(2);
         Screen created = context.computeOnClient(client -> {
@@ -806,7 +891,7 @@ public final class VoiceCaptionScreenshotTest {
             ChatglotModDeckConfig.refreshRegistration();
             client.options.guiScale().set(viewport.guiScale());
             client.options.save();
-            return ModDeckApi.createConfigScreen("chatglot", client.gui.screen());
+            return ModDeckApi.createConfigScreen("chatglot", parent);
         });
         context.runOnClient(client -> client.setScreenAndShow(created));
         context.waitTicks(settleTicks);
@@ -1182,6 +1267,17 @@ public final class VoiceCaptionScreenshotTest {
         }
     }
 
+    /** Reads the screen ModDeck closes back to, which must stay the screen the player came from. */
+    private static Screen screenParent(Screen configScreen) {
+        try {
+            Field parentField = configScreen.getClass().getDeclaredField("parent");
+            parentField.setAccessible(true);
+            return (Screen) parentField.get(configScreen);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not inspect ModDeck's config screen parent.", failure);
+        }
+    }
+
     private static int screenIntField(Screen configScreen, String name) {
         try {
             Field field = configScreen.getClass().getDeclaredField(name);
@@ -1236,6 +1332,16 @@ public final class VoiceCaptionScreenshotTest {
         int expectedEffectiveGuiScale,
         String scaleName
     ) {
+    }
+
+    /**
+     * Stands in for the vanilla screen a player opens the config from. It is only used as the
+     * config screen's parent, so it is never initialized or rendered.
+     */
+    private static final class RefreshParentScreen extends Screen {
+        private RefreshParentScreen() {
+            super(Component.literal("Chatglot refresh parent"));
+        }
     }
 
     private static double[] voiceCategoryTabCenter(Screen configScreen, net.minecraft.client.Minecraft client) {

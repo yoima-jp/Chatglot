@@ -38,6 +38,7 @@ public final class ChatglotFabricClient implements ClientModInitializer {
                 client.setScreenAndShow(com.yoima.moddeck.api.ModDeckApi.createConfigScreen(modId, parent));
             });
         });
+        ChatglotModDeckScreenOpener.setRefresher(new ModDeckScreenRefresher());
         ChatglotClientCommands.register();
         registerKeyBinding();
         KeyMapping translateSurfaceKey = SignTranslationController.register(CHATGLOT_CATEGORY);

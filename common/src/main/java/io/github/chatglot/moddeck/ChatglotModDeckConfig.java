@@ -777,10 +777,10 @@ function jsonResponse(data) {
             .addOption(codexModel)
             .buttonOption("codex_auth_start", ConfigText.translatable("chatglot.config.codex_auth_start"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.codex_auth_start"),
-                () -> startCodexAuthFlow(runtime, config, currentScreen()))
+                () -> startCodexAuthFlow(runtime, config))
             .buttonOption("codex_model_refresh", ConfigText.translatable("chatglot.config.codex_model_refresh"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.codex_model_refresh"),
-                () -> refreshCodexModelList(runtime, currentScreen()))
+                () -> refreshCodexModelList(runtime))
             .addOption(codexEffort)
             .addOption(codexSummary)
             .categoryKey(CAT_OPENAI, "chatglot.config.category.provider.openai")
@@ -791,7 +791,7 @@ function jsonResponse(data) {
             .addOption(openaiModel)
             .buttonOption("openai_model_refresh", ConfigText.translatable("chatglot.config.openai_model_refresh"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.openai_model_refresh"),
-                () -> refreshOpenAiModelList(runtime, config, currentScreen()))
+                () -> refreshOpenAiModelList(runtime, config))
             .categoryKey(CAT_CUSTOM_LLM, "chatglot.config.category.provider.custom_llm")
             .addOption(customBaseUrl)
             .addOption(customProtocol)
@@ -805,7 +805,7 @@ function jsonResponse(data) {
             .addOption(geminiModel)
             .buttonOption("gemini_model_refresh", ConfigText.translatable("chatglot.config.gemini_model_refresh"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.gemini_model_refresh"),
-                () -> refreshGeminiModelList(runtime, config, currentScreen()))
+                () -> refreshGeminiModelList(runtime, config))
             .categoryKey(CAT_ANTHROPIC, "chatglot.config.category.provider.anthropic")
             .addOption(anthropicKey)
             .buttonOption("anthropic_get_api_key", ConfigText.translatable("chatglot.config.anthropic_get_api_key"),
@@ -814,11 +814,11 @@ function jsonResponse(data) {
             .addOption(anthropicModel)
             .buttonOption("anthropic_model_refresh", ConfigText.translatable("chatglot.config.anthropic_model_refresh"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.anthropic_model_refresh"),
-                () -> refreshAnthropicModelList(runtime, config, currentScreen()))
+                () -> refreshAnthropicModelList(runtime, config))
             .categoryKey(CAT_TRANSLATEGEMMA, "chatglot.config.category.provider.translategemma_local")
             .buttonOption("local_backend_download_all", ConfigText.translatable("chatglot.config.local_backend_download_all"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_download_all"),
-                () -> downloadAllAndStartLocalBackend(runtime, config, currentScreen()))
+                () -> downloadAllAndStartLocalBackend(runtime, config))
             .buttonOption("local_backend_advanced", ConfigText.translatable("chatglot.config.local_backend_advanced"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_advanced"),
                 () -> openAdvancedScreen(runtime, config, currentScreen()))
@@ -927,7 +927,7 @@ function jsonResponse(data) {
                 ConfigText.empty(),
                 ConfigText.empty(),
                 voiceModelDownloadButtonName(runtime, config),
-                () -> downloadVoiceModel(runtime, config, currentScreen())
+                () -> downloadVoiceModel(runtime, config)
             ).displayedWhen(ConfigRequirement.all(localProvider, modelNotInstalled))
                 .enabledWhen(voiceEnabled))
             .addOption(new ButtonOption(
@@ -935,7 +935,7 @@ function jsonResponse(data) {
                 ConfigText.empty(),
                 ConfigText.empty(),
                 ConfigText.translatable("chatglot.config.voice.local_model.delete"),
-                () -> deleteVoiceModel(runtime, config, currentScreen())
+                () -> deleteVoiceModel(runtime, config)
             ).displayedWhen(ConfigRequirement.all(localProvider, modelInstalled))
                 .enabledWhen(voiceEnabled))
             // The pool size is local-only: the API providers already run one request per speaker.
@@ -975,23 +975,23 @@ function jsonResponse(data) {
             )));
     }
 
-    private static ConfigDefinition buildAdvancedDefinition(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static ConfigDefinition buildAdvancedDefinition(ChatglotRuntime runtime, ChatglotConfig config) {
         return ConfigDefinition.builder(ChatglotConstants.MOD_ID + ".advanced")
             .titleKey("chatglot.config.local_backend_advanced")
             .descriptionKey("chatglot.config.local_backend_advanced_notice")
             .categoryKey(CAT_ADVANCED, "chatglot.config.category.provider.translategemma_local")
             .buttonOption("local_backend_setup", ConfigText.translatable("chatglot.config.local_backend_setup"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_setup"),
-                () -> setupLocalBackend(runtime, config, parent))
+                () -> setupLocalBackend(runtime, config))
             .buttonOption("local_backend_download_model", ConfigText.translatable("chatglot.config.local_backend_download_model"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_download_model"),
-                () -> downloadLocalModel(runtime, config, parent))
+                () -> downloadLocalModel(runtime, config))
             .buttonOption("local_backend_reinstall_model", ConfigText.translatable("chatglot.config.local_backend_reinstall_model"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_reinstall_model"),
-                () -> reinstallLocalModel(runtime, config, parent))
+                () -> reinstallLocalModel(runtime, config))
             .buttonOption("local_backend_status", ConfigText.translatable("chatglot.config.local_backend_status"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_status"),
-                () -> checkLocalBackendStatus(runtime, config, parent))
+                () -> checkLocalBackendStatus(runtime, config))
             .buttonOption("local_backend_open_log", ConfigText.translatable("chatglot.config.local_backend_open_log"),
                 ConfigText.empty(), ConfigText.translatable("chatglot.config.local_backend_open_log"),
                 () -> openLocalBackendLog(config))
@@ -1004,7 +1004,7 @@ function jsonResponse(data) {
         if (client == null) {
             return;
         }
-        ConfigDefinition advanced = buildAdvancedDefinition(runtime, config, parent);
+        ConfigDefinition advanced = buildAdvancedDefinition(runtime, config);
         // The advanced screen reuses the same category IDs; register under a secondary mod ID
         // so it appears as an independent screen while still being reachable from buttons.
         ConfigScreenApi.register(advanced);
@@ -1103,7 +1103,7 @@ function jsonResponse(data) {
         }
     }
 
-    private static void startCodexAuthFlow(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void startCodexAuthFlow(ChatglotRuntime runtime, ChatglotConfig config) {
         Minecraft client = Minecraft.getInstance();
         ChatOutput.post(Component.translatable("chatglot.config.codex_auth_starting"));
 
@@ -1120,7 +1120,7 @@ function jsonResponse(data) {
                 }
                 client.execute(() -> {
                     ChatOutput.post(Component.translatable("chatglot.config.codex_auth_start.success", tokenFile.toString()));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             } catch (Exception e) {
                 LOGGER.warn("Failed to complete Codex OAuth flow: {}", e.getMessage());
@@ -1143,46 +1143,46 @@ function jsonResponse(data) {
         return ChatglotStoragePaths.resolveDefaultCodexTokenFile(config, runtime.configDir());
     }
 
-    private static void refreshCodexModelList(ChatglotRuntime runtime, Screen parent) {
+    private static void refreshCodexModelList(ChatglotRuntime runtime) {
         Minecraft client = Minecraft.getInstance();
         try {
             List<String> refreshed = runtime.codexModelCatalogService().refreshModels();
             LOGGER.info("Refreshed Codex model list from remote API. count={}", refreshed.size());
             ChatOutput.post(Component.translatable("chatglot.config.codex_model_refresh.success", Integer.toString(refreshed.size())));
-            refreshScreen(parent);
+            refreshScreen();
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh Codex model list: {}", e.getMessage());
             ChatOutput.post(Component.translatable("chatglot.config.codex_model_refresh.failed", e.getMessage()));
         }
     }
 
-    private static void refreshOpenAiModelList(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void refreshOpenAiModelList(ChatglotRuntime runtime, ChatglotConfig config) {
         Minecraft client = Minecraft.getInstance();
         try {
             List<String> refreshed = runtime.openAiModelCatalogService().refreshModels(config.openaiApiKey, config.requestTimeoutSeconds);
             LOGGER.info("Refreshed OpenAI model list from remote API. count={}", refreshed.size());
             ChatOutput.post(Component.translatable("chatglot.config.openai_model_refresh.success", Integer.toString(refreshed.size())));
-            refreshScreen(parent);
+            refreshScreen();
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh OpenAI model list: {}", e.getMessage());
             ChatOutput.post(Component.translatable("chatglot.config.openai_model_refresh.failed", e.getMessage()));
         }
     }
 
-    private static void refreshGeminiModelList(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void refreshGeminiModelList(ChatglotRuntime runtime, ChatglotConfig config) {
         Minecraft client = Minecraft.getInstance();
         try {
             List<String> refreshed = runtime.geminiModelCatalogService().refreshModels(config.geminiApiKey, config.requestTimeoutSeconds);
             LOGGER.info("Refreshed Gemini model list from remote API. count={}", refreshed.size());
             ChatOutput.post(Component.translatable("chatglot.config.gemini_model_refresh.success", Integer.toString(refreshed.size())));
-            refreshScreen(parent);
+            refreshScreen();
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh Gemini model list: {}", e.getMessage());
             ChatOutput.post(Component.translatable("chatglot.config.gemini_model_refresh.failed", e.getMessage()));
         }
     }
 
-    private static void refreshAnthropicModelList(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void refreshAnthropicModelList(ChatglotRuntime runtime, ChatglotConfig config) {
         Minecraft client = Minecraft.getInstance();
         try {
             List<String> refreshed = runtime.anthropicModelCatalogService().refreshModels(
@@ -1191,7 +1191,7 @@ function jsonResponse(data) {
             );
             LOGGER.info("Refreshed Anthropic model list from remote API. count={}", refreshed.size());
             ChatOutput.post(Component.translatable("chatglot.config.anthropic_model_refresh.success", Integer.toString(refreshed.size())));
-            refreshScreen(parent);
+            refreshScreen();
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh Anthropic model list: {}", e.getMessage());
             ChatOutput.post(Component.translatable("chatglot.config.anthropic_model_refresh.failed", e.getMessage()));
@@ -1307,10 +1307,7 @@ function jsonResponse(data) {
 
     private static void refreshVoiceSettingsScreen() {
         voiceModelStatusWatchGeneration.incrementAndGet();
-        Screen current = currentScreen();
-        if (current != null) {
-            refreshScreen(current);
-        }
+        refreshScreen();
     }
 
     private static void watchVoiceModelStatusAfterScreenOpens(
@@ -1338,7 +1335,7 @@ function jsonResponse(data) {
             VoiceCaptionService.LocalSpeechStatus currentStatus = runtime.voiceCaptionService()
                 .localSpeechModelStatus(modelId);
             if (!currentStatus.equals(statusAtBuild)) {
-                refreshScreen(openedScreen);
+                refreshScreen();
                 return;
             }
             if (currentStatus.state() == VoiceCaptionService.LocalModelState.LOADING) {
@@ -1371,7 +1368,7 @@ function jsonResponse(data) {
                         if (watchGeneration == voiceModelStatusWatchGeneration.get()
                             && isVoiceLocalModelActive(config, modelId)
                             && screen != null && screen.getClass() == screenType) {
-                            refreshScreen(screen);
+                            refreshScreen();
                         }
                     });
                     return;
@@ -1388,7 +1385,7 @@ function jsonResponse(data) {
         watcher.start();
     }
 
-    private static void downloadVoiceModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void downloadVoiceModel(ChatglotRuntime runtime, ChatglotConfig config) {
         String modelId = config.voiceLocalModelId;
         LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
         if (model == null) {
@@ -1423,7 +1420,7 @@ function jsonResponse(data) {
             model.displayName(),
             formatVoiceModelSize(model.approximateDownloadBytes())
         ));
-        refreshScreen(parent);
+        refreshScreen();
         Thread worker = new Thread(() -> {
             try {
                 runtime.voiceCaptionService().installLocalSpeechModel(modelId, progress -> {
@@ -1432,7 +1429,7 @@ function jsonResponse(data) {
                     if (step >= action.lastRefreshedPercent.get() + 5 && action.lastRefreshedPercent.getAndSet(step) < step) {
                         client.execute(() -> {
                             if (activeVoiceModelDownload == action) {
-                                refreshScreen(parent);
+                                refreshScreen();
                             }
                         });
                     }
@@ -1442,7 +1439,7 @@ function jsonResponse(data) {
                         activeVoiceModelDownload = null;
                     }
                     ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_complete", model.displayName()));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             } catch (CancellationException cancelled) {
                 client.execute(() -> {
@@ -1450,7 +1447,7 @@ function jsonResponse(data) {
                         activeVoiceModelDownload = null;
                     }
                     ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_cancelled"));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             } catch (Exception error) {
                 LOGGER.warn("Failed to install local voice model {}: {}", modelId, error.getMessage());
@@ -1459,7 +1456,7 @@ function jsonResponse(data) {
                         activeVoiceModelDownload = null;
                     }
                     ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.download_failed", error.getMessage()));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             }
         }, "chatglot-voice-model-download");
@@ -1467,7 +1464,7 @@ function jsonResponse(data) {
         worker.start();
     }
 
-    private static void deleteVoiceModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
+    private static void deleteVoiceModel(ChatglotRuntime runtime, ChatglotConfig config) {
         String modelId = config.voiceLocalModelId;
         LocalSpeechModelCatalog.Model model = LocalSpeechModelCatalog.find(modelId).orElse(null);
         if (model == null) {
@@ -1480,7 +1477,7 @@ function jsonResponse(data) {
                 runtime.voiceCaptionService().deleteLocalSpeechModel(modelId);
                 client.execute(() -> {
                     ChatOutput.post(Component.translatable("chatglot.config.voice.local_model.delete_complete", model.displayName()));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             } catch (Exception error) {
                 LOGGER.warn("Failed to delete local voice model {}: {}", modelId, error.getMessage());
@@ -1503,28 +1500,28 @@ function jsonResponse(data) {
         }
     }
 
-    private static void setupLocalBackend(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
-        runLocalBackendAction(runtime, config, parent,
+    private static void setupLocalBackend(ChatglotRuntime runtime, ChatglotConfig config) {
+        runLocalBackendAction(runtime, config,
             progress -> runtime.localBackendManager().downloadRuntime(config, progress), "setup", true);
     }
 
-    private static void downloadAllAndStartLocalBackend(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
-        runLocalBackendAction(runtime, config, parent,
+    private static void downloadAllAndStartLocalBackend(ChatglotRuntime runtime, ChatglotConfig config) {
+        runLocalBackendAction(runtime, config,
             progress -> runtime.localBackendManager().downloadAllAndStart(config, progress), "download-all", true);
     }
 
-    private static void downloadLocalModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
-        runLocalBackendAction(runtime, config, parent,
+    private static void downloadLocalModel(ChatglotRuntime runtime, ChatglotConfig config) {
+        runLocalBackendAction(runtime, config,
             progress -> runtime.localBackendManager().downloadModel(config, progress), "download", true);
     }
 
-    private static void reinstallLocalModel(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
-        runLocalBackendAction(runtime, config, parent,
+    private static void reinstallLocalModel(ChatglotRuntime runtime, ChatglotConfig config) {
+        runLocalBackendAction(runtime, config,
             progress -> runtime.localBackendManager().reinstallModel(config, progress), "reinstall", true);
     }
 
-    private static void checkLocalBackendStatus(ChatglotRuntime runtime, ChatglotConfig config, Screen parent) {
-        runLocalBackendAction(runtime, config, parent,
+    private static void checkLocalBackendStatus(ChatglotRuntime runtime, ChatglotConfig config) {
+        runLocalBackendAction(runtime, config,
             progress -> runtime.localBackendManager().checkStatus(config), "status", false);
     }
 
@@ -1561,16 +1558,15 @@ function jsonResponse(data) {
     private static void runLocalBackendAction(
         ChatglotRuntime runtime,
         ChatglotConfig config,
-        Screen parent,
         LocalBackendAction action,
         String actionName,
         boolean suspendAutoTranslate
     ) {
         Minecraft client = Minecraft.getInstance();
-        updateLocalBackendProgress(client, parent, Component.translatable("chatglot.local_backend.action_started", actionName), true);
+        updateLocalBackendProgress(client, Component.translatable("chatglot.local_backend.action_started", actionName), true);
         Thread worker = new Thread(() -> {
             java.util.function.Consumer<Component> progressListener = message ->
-                updateLocalBackendProgress(client, parent, message, true);
+                updateLocalBackendProgress(client, message, true);
             boolean previousAutoTranslateEnabled = config.autoTranslateEnabled;
             boolean previousAutoTranslateEnabledWhenSupported = config.autoTranslateEnabledWhenSupported;
             try {
@@ -1589,7 +1585,7 @@ function jsonResponse(data) {
                 }
                 client.execute(() -> {
                     ChatOutput.post(Component.translatable("chatglot.config.local_backend_status_message", localBackendStatusMessage));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             } catch (Exception e) {
                 if (suspendAutoTranslate) {
@@ -1599,7 +1595,7 @@ function jsonResponse(data) {
                 LOGGER.warn("Failed local TranslateGemma {}: {}", actionName, e.getMessage());
                 client.execute(() -> {
                     ChatOutput.post(Component.translatable("chatglot.config.local_backend_status_message", localBackendStatusMessage));
-                    refreshScreen(parent);
+                    refreshScreen();
                 });
             }
         }, "chatglot-local-backend-" + actionName);
@@ -1619,7 +1615,7 @@ function jsonResponse(data) {
         runtime.configManager().save();
     }
 
-    private static void updateLocalBackendProgress(Minecraft client, Screen parent, Component message, boolean sendChatMessage) {
+    private static void updateLocalBackendProgress(Minecraft client, Component message, boolean sendChatMessage) {
         localBackendStatusMessage = message;
         if (client == null) {
             return;
@@ -1630,7 +1626,7 @@ function jsonResponse(data) {
                 lastLocalBackendChatMessage = plain;
                 ChatOutput.post(localBackendStatusMessage);
             }
-            refreshScreen(parent);
+            refreshScreen();
         });
     }
 
@@ -1668,9 +1664,15 @@ function jsonResponse(data) {
         return type.cast(draft);
     }
 
-    private static void refreshScreen(Screen parent) {
+    private static void refreshScreen() {
         Minecraft client = Minecraft.getInstance();
         if (client == null || client.gui == null) {
+            return;
+        }
+        // Only rebuild while the player is still looking at a ModDeck config screen. Reopening a
+        // screen the player closed would interrupt gameplay, and the next normal open re-registers
+        // the definition with fresh state anyway.
+        if (!ChatglotModDeckScreenOpener.isConfigScreenOpen()) {
             return;
         }
         // Rebuilding the definition replaces every option instance, so carry voice drafts into the next one.
@@ -1678,7 +1680,7 @@ function jsonResponse(data) {
         // Recreate the screen so dynamic model lists and status text are rebuilt.
         // ModDeckApi is client-only in the substituted ModDeck project, so navigation is
         // delegated to the fabric module while the common module keeps the definitions.
-        ChatglotModDeckScreenOpener.open(ChatglotConstants.MOD_ID, parent);
+        ChatglotModDeckScreenOpener.refresh();
     }
 
     private record VoiceCaptionDrafts(

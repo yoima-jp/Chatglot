@@ -54,7 +54,7 @@ body:
     id: chatglot_version
     attributes:
       label: Chatglot version
-      placeholder: "YY.MM.DD-mc26.3"
+      placeholder: "2.0.0"
     validations:
       required: true
   - type: dropdown

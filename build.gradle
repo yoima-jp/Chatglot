@@ -2,10 +2,10 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.17.12' apply false
 }
 
-def buildDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Tokyo"))
-    .format(java.time.format.DateTimeFormatter.ofPattern("yy.MM.dd"))
-def computedModVersion = "${buildDate}-mc${minecraft_version}"
-rootProject.ext.set("mod_version", computedModVersion)
+// Plain semantic versioning from gradle.properties. The earlier date-based scheme (yy.MM.dd-mcX)
+// made it hard for players to tell which build was newer or what changed, so releases from 2.0.0
+// on bump mod_version by hand. The supported Minecraft line lives in the mod metadata instead.
+rootProject.ext.set("mod_version", mod_version)
 
 def modDeckJar = file("${rootDir}/.gradle/mod-deck/${rootProject.moddeck_version}-mc${rootProject.minecraft_version}.jar")
 def downloadModDeck = tasks.register("downloadModDeck") {

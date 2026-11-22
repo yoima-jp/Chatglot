@@ -223,7 +223,7 @@ Shared settings are stored locally on your PC. They are not uploaded anywhere ju
 
 Voice captions add a separate audio and transcript flow:
 
-- **Local recognition** keeps other players' voice audio on this PC. Model files are fetched from Hugging Face or GitHub only after you choose **Download** or run the explicit install command.
+- **Local recognition** keeps other players' voice audio on this PC. Model files are fetched from Hugging Face only after you choose **Download** or run the explicit install command.
 - **OpenAI-compatible and Gemini recognition** send other players' voice audio to the selected transcription service. Muted audio (volume 0) and audio outside Simple Voice Chat range are never processed.
 - When **Translate captions** is enabled and translation is needed, the transcript goes to your selected translation provider. The default Google web translator is external, even with local recognition.
 - When translation caching is enabled, caption transcripts and translations are stored in the existing local translation cache. Debug WAV recordings stay on your PC and are never uploaded by the recording feature; API recognition may separately send that audio for transcription.

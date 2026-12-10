@@ -4,7 +4,6 @@ import io.github.chatglot.ChatglotConstants;
 import io.github.chatglot.ChatglotRuntime;
 import io.github.chatglot.config.ChatglotConfig;
 import io.github.chatglot.mixin.ChatHudAccessor;
-import io.github.chatglot.translation.TranslationResult;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.ChatFormatting;
@@ -19,13 +18,7 @@ public final class ChatOutput {
     private ChatOutput() {
     }
 
-    static void postTranslation(
-        TranslationResult result,
-        String originalText,
-        MessageSignature originalSignature,
-        StyledTranslationTemplate template
-    ) {
-        String translatedText = result.translatedText() == null ? "" : result.translatedText();
+    static void postTranslation(Component translation, String originalText, MessageSignature originalSignature) {
         ChatglotConfig config = ChatglotRuntime.get().configManager().get();
         MutableComponent message = Component.empty();
         if (config.showTranslationPrefix) {
@@ -34,8 +27,8 @@ public final class ChatOutput {
                     .append(Component.translatable("chatglot.translation.arrow").withStyle(ChatFormatting.GRAY))
             );
         }
-        message.append(template.apply(translatedText));
-        postTranslation(message, originalText, originalSignature);
+        message.append(translation);
+        publishTranslation(message, originalText, originalSignature);
     }
 
     public static void postError(String message) {
@@ -59,7 +52,7 @@ public final class ChatOutput {
         }));
     }
 
-    private static void postTranslation(Component translatedText, String originalText, MessageSignature originalSignature) {
+    private static void publishTranslation(Component translatedText, String originalText, MessageSignature originalSignature) {
         Minecraft client = Minecraft.getInstance();
         if (client == null || client.gui == null) {
             return;

@@ -44,6 +44,7 @@ public class ChatglotConfig {
     public boolean overwriteOriginalWithTranslation = false;
     public boolean showTranslationPrefix = true;
     public boolean preserveLeadingSpeakerPrefix = true;
+    public boolean preserveTextStyles = true;
     public boolean showBookTranslateButton = true;
     public String targetLanguage = "EN";
     public String outgoingTargetLanguage = "en";
@@ -123,6 +124,7 @@ public class ChatglotConfig {
         copy.overwriteOriginalWithTranslation = overwriteOriginalWithTranslation;
         copy.showTranslationPrefix = showTranslationPrefix;
         copy.preserveLeadingSpeakerPrefix = preserveLeadingSpeakerPrefix;
+        copy.preserveTextStyles = preserveTextStyles;
         copy.showBookTranslateButton = showBookTranslateButton;
         copy.targetLanguage = targetLanguage;
         copy.outgoingTargetLanguage = outgoingTargetLanguage;
@@ -195,6 +197,7 @@ public class ChatglotConfig {
         overwriteOriginalWithTranslation = other.overwriteOriginalWithTranslation;
         showTranslationPrefix = other.showTranslationPrefix;
         preserveLeadingSpeakerPrefix = other.preserveLeadingSpeakerPrefix;
+        preserveTextStyles = other.preserveTextStyles;
         showBookTranslateButton = other.showBookTranslateButton;
         targetLanguage = other.targetLanguage;
         outgoingTargetLanguage = other.outgoingTargetLanguage;

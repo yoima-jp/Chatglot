@@ -37,8 +37,12 @@ public final class ChatTranslationActions {
         ChatglotRuntime runtime = ChatglotRuntime.get();
         ChatglotConfig config = runtime.configManager().get();
         String resolvedTargetLanguage = LanguageUtil.resolveConfiguredTargetLanguage(config.targetLanguage);
+        // Style markers split the message into fragments the translator handles one by one, which
+        // degrades the wording on heavily formatted server chat (rank tags, per-letter colors).
+        // Without the original component the template sends plain text and returns it unstyled,
+        // so turning preserveTextStyles off trades styling for whole-sentence translation.
         StyledTranslationTemplate template = StyledTranslationTemplate.create(
-            originalMessage,
+            config.preserveTextStyles ? originalMessage : null,
             originalText,
             config.preserveLeadingSpeakerPrefix
         );
@@ -46,7 +50,24 @@ public final class ChatTranslationActions {
             .thenCompose(resolvedSourceLanguageHint -> runtime.translationService()
                 .translate(template.markedText(), resolvedTargetLanguage, resolvedSourceLanguageHint, automatic)
             )
-            .thenAccept(result -> ChatOutput.postTranslation(result, originalText, originalSignature, template))
+            .thenAccept(result -> ChatOutput.postTranslation(
+                template.apply(result.translatedText()).orElseThrow(() -> new CompletionException(
+                    // Reported as an unreadable response so the existing error throttling and the
+                    // hover detail apply. EMPTY_OUTPUT would suggest retrying, but the damaged
+                    // response is cached and a retry would return it unchanged.
+                    TranslationException.classified(
+                        TranslationException.Kind.BAD_RESPONSE,
+                        "No translated text remained after restoring chat formatting markers.",
+                        result.providerId(),
+                        null,
+                        null,
+                        "The translation contained only formatting markers.",
+                        null
+                    )
+                )),
+                originalText,
+                originalSignature
+            ))
             .exceptionally(error -> {
                 Throwable unwrapped = unwrap(error);
                 LOGGER.warn("Translation failed", unwrapped);

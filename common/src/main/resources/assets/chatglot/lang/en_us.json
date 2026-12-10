@@ -82,6 +82,8 @@
   "chatglot.config.overwrite_translation": "Replace original chat with translation",
   "chatglot.config.show_translation_prefix": "Show translation prefix",
   "chatglot.config.preserve_leading_speaker_prefix": "Exclude leading <username> from translation",
+  "chatglot.config.preserve_text_styles": "Keep chat colors and formatting in translations",
+  "chatglot.config.preserve_text_styles.description": "Turn this off to translate each chat message as plain text. Servers with rank tags or many colors get more natural translations, but translated lines lose their colors, formatting, and clickable links.",
   "chatglot.config.show_book_translate_button": "Show book translation button",
   "chatglot.config.show_book_translate_button.description": "Written books and lecterns can still be translated with G when this is off. Writable books only have the button, so turning it off disables translation there.",
   "chatglot.config.target_language": "Target language",

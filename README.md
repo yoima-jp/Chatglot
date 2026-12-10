@@ -171,6 +171,7 @@ Key settings:
 - `appendTranslateButton` — Show or hide the `✍` button
 - `translateButtonLabel` — Customize the button label
 - `showTranslationPrefix` — Show or hide the translated-message prefix
+- `preserveTextStyles` — Keep chat colors, formatting, and clickable links in translations (default: `true`). Turn it off on servers with rank tags or per-letter colors: the message is then translated as one plain sentence, which reads more naturally but drops the styling.
 - `requestTimeoutSeconds` — Network timeout (`5`-`240` seconds)
 - `maxConcurrentTranslations` — Max parallel translation requests (`1`-`16`)
   For `translategemma_local`, this also sets the managed `llama-server` `--parallel` value.

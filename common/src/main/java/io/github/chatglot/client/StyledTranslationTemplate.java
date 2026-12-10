@@ -1,6 +1,8 @@
 package io.github.chatglot.client;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -13,6 +15,19 @@ import net.minecraft.network.chat.Style;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Carries a chat line's styles through a text-only translation by wrapping each styled run in
+ * {@code [[CGT_n]]...[[/CGT_n]]} markers and rebuilding the component from the translated markers.
+ *
+ * <p>Translators do not treat the markers as structure. Google's keyless endpoint was observed
+ * crossing them when it reorders a sentence ({@code [[CGT_3]]A[[/CGT_4]][[CGT_5]]B[[/CGT_3]]}),
+ * dropping or duplicating opening and closing markers, and transliterating the marker name into
+ * the target script ({@code [[/सीजीटी_5]]} for Hindi). Restoration therefore reads the translation
+ * as a flat stream of marker tokens and text instead of expecting matched pairs, so a damaged
+ * marker can only cost styling. Marker text must never reach chat: issue #14 reported every
+ * formatted line on a server turning into raw {@code [[CGT_n]]} tokens because the previous
+ * exact-pair restoration gave up and returned the marked string unchanged.
+ */
 final class StyledTranslationTemplate {
     private static final Logger LOGGER = LoggerFactory.getLogger("Chatglot/StyledTranslation");
     private static final String TOKEN_PREFIX = "[[CGT_";
@@ -20,9 +35,17 @@ final class StyledTranslationTemplate {
     private static final String TOKEN_CLOSE_PREFIX = "[[/CGT_";
     private static final Style DEFAULT_TEXT_STYLE = Style.EMPTY.withColor(ChatFormatting.WHITE);
     private static final Pattern LEADING_SPEAKER_PATTERN = Pattern.compile("^(<[^<>\\r\\n]+>\\s*)");
-    private static final Pattern RELAXED_TOKEN_PATTERN = Pattern.compile(
-        "\\[\\[\\s*(/?)\\s*C\\s*G\\s*T\\s*_\\s*(\\d+)\\s*\\]\\]",
-        Pattern.CASE_INSENSITIVE
+    // Accepts the damage seen from translators while still requiring the "[[name_digits]]" shape:
+    // whitespace and case changes inside the token ("[[/CG T_22]]"), full-width brackets, slash,
+    // underscore and digits from CJK targets, and a transliterated name. The transliterated branch
+    // only admits non-ASCII names, so ordinary ASCII chat such as "[[wiki_2]]" is left alone.
+    // UNICODE_CHARACTER_CLASS lets \d and \s cover native digits and spaces; Integer.parseInt
+    // accepts any Unicode decimal digit, so the id survives a digit-script change.
+    private static final Pattern MARKER_TOKEN_PATTERN = Pattern.compile(
+        "[\\[［]\\s*[\\[［]\\s*([/／]?)\\s*"
+            + "(?:C\\s*G\\s*T|[^\\p{ASCII}\\[\\]［］_＿/／\\s]{1,16})"
+            + "\\s*[_＿]\\s*(\\d{1,4})\\s*[\\]］]\\s*[\\]］]",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
     );
 
     private final String markedText;
@@ -49,8 +72,7 @@ final class StyledTranslationTemplate {
             return new StyledTranslationTemplate(body, List.of(), Style.EMPTY, prefixMatch.prefix());
         }
 
-        List<Segment> segments = new ArrayList<>();
-        StringBuilder marked = new StringBuilder();
+        List<StyledRun> runs = new ArrayList<>();
         int[] remainingPrefixLength = {prefixMatch.prefixLength()};
         originalMessage.visit((style, string) -> {
             if (string == null || string.isEmpty()) {
@@ -67,23 +89,34 @@ final class StyledTranslationTemplate {
                 return Optional.empty();
             }
 
-            int index = segments.size();
-            Segment segment = new Segment(
-                TOKEN_PREFIX + index + TOKEN_SUFFIX,
-                TOKEN_CLOSE_PREFIX + index + TOKEN_SUFFIX,
-                mergeWithDefaultStyle(style),
-                remainder
-            );
-            segments.add(segment);
-            marked.append(segment.openToken()).append(remainder).append(segment.closeToken());
+            Style merged = mergeWithDefaultStyle(style);
+            StyledRun previous = runs.isEmpty() ? null : runs.getLast();
+            // Servers and legacy formatting codes often split one visual run into several
+            // components with an identical style. Every marker pair is another place where the
+            // translator can split a sentence or damage a marker, so identical neighbours share one.
+            if (previous != null && previous.style().equals(merged)) {
+                previous.text().append(remainder);
+            } else {
+                runs.add(new StyledRun(merged, new StringBuilder(remainder)));
+            }
             return Optional.empty();
         }, Style.EMPTY);
 
-        if (segments.isEmpty()) {
+        if (runs.isEmpty()) {
             String body = plainText == null ? originalMessage.getString() : plainText.substring(prefixMatch.prefixLength());
             return new StyledTranslationTemplate(body, List.of(), originalMessage.getStyle(), prefixMatch.prefix());
         }
 
+        List<Segment> segments = new ArrayList<>(runs.size());
+        StringBuilder marked = new StringBuilder();
+        for (StyledRun run : runs) {
+            int index = segments.size();
+            String text = run.text().toString();
+            segments.add(new Segment(run.style(), text));
+            marked.append(TOKEN_PREFIX).append(index).append(TOKEN_SUFFIX)
+                .append(text)
+                .append(TOKEN_CLOSE_PREFIX).append(index).append(TOKEN_SUFFIX);
+        }
         return new StyledTranslationTemplate(marked.toString(), List.copyOf(segments), originalMessage.getStyle(), prefixMatch.prefix());
     }
 
@@ -91,59 +124,125 @@ final class StyledTranslationTemplate {
         return markedText;
     }
 
-    public Component apply(String translatedText) {
-        String value = normalizeMarkerTokens(translatedText == null ? "" : translatedText);
+    /**
+     * Rebuilds the styled component from a translation of {@link #markedText()}.
+     *
+     * @return empty when no translated text survives restoration (for example, when the translator
+     *     returned only markers). Callers must keep the original line instead of publishing a blank
+     *     replacement, because overwrite mode would otherwise erase the message.
+     */
+    public Optional<Component> apply(String translatedText) {
+        String value = translatedText == null ? "" : translatedText;
         if (segments.isEmpty()) {
-            return Component.literal(preservedPrefix + value).setStyle(fallbackStyle);
+            if (value.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(Component.literal(preservedPrefix + value).setStyle(fallbackStyle));
         }
 
+        List<TranslatedRun> runs = parseRuns(value);
         MutableComponent rebuilt = Component.empty();
         appendLiteral(rebuilt, preservedPrefix, fallbackStyle);
-        int cursor = 0;
-        boolean appliedMarker = false;
-        Segment previousSegment = null;
-        while (cursor < value.length()) {
-            SegmentMatch nextSegment = findNextSegment(value, cursor);
-            if (nextSegment == null) {
-                appendLiteral(rebuilt, value.substring(cursor), fallbackStyle);
-                if (!appliedMarker) {
-                    LOGGER.warn(
-                        "Could not restore translation markers: segments={}, firstMarkerIndex={}, translatedPrefixCodePoints={}",
-                        segments.size(),
-                        value.indexOf(segments.getFirst().openToken()),
-                        describeCodePoints(value, 20)
-                    );
+        boolean hasVisibleText = false;
+        for (int index = 0; index < runs.size(); index++) {
+            TranslatedRun run = runs.get(index);
+            String text = run.text();
+            if (run.segment() == null) {
+                if (isInsertedWhitespaceBetweenSymbols(text, styledNeighbour(runs, index, -1), styledNeighbour(runs, index, 1))) {
+                    continue;
                 }
-                return appliedMarker ? rebuilt : Component.literal(preservedPrefix + value).setStyle(fallbackStyle);
+                appendLiteral(rebuilt, text, fallbackStyle);
+            } else {
+                text = removeInsertedBoundaryWhitespace(text, run.segment());
+                appendLiteral(rebuilt, text, run.segment().style());
             }
-
-            if (nextSegment.startIndex() > cursor) {
-                String gap = value.substring(cursor, nextSegment.startIndex());
-                if (!isInsertedWhitespaceBetweenSymbols(gap, previousSegment, nextSegment.segment())) {
-                    appendLiteral(rebuilt, gap, fallbackStyle);
-                }
-            }
-
-            int contentStart = nextSegment.startIndex() + nextSegment.segment().openToken().length();
-            int contentEnd = value.indexOf(nextSegment.segment().closeToken(), contentStart);
-            if (contentEnd < 0) {
-                LOGGER.warn(
-                    "Could not restore closing translation marker: marker={}, translatedPrefixCodePoints={}",
-                    nextSegment.segment().closeToken(),
-                    describeCodePoints(value, 20)
-                );
-                return Component.literal(preservedPrefix + value).setStyle(fallbackStyle);
-            }
-
-            String translatedSegment = value.substring(contentStart, contentEnd);
-            translatedSegment = removeInsertedBoundaryWhitespace(translatedSegment, nextSegment.segment());
-            appendLiteral(rebuilt, translatedSegment, nextSegment.segment().style());
-            cursor = contentEnd + nextSegment.segment().closeToken().length();
-            appliedMarker = true;
-            previousSegment = nextSegment.segment();
+            hasVisibleText |= !text.isBlank();
         }
+        return hasVisibleText ? Optional.of(rebuilt) : Optional.empty();
+    }
 
-        return appliedMarker ? rebuilt : Component.literal(preservedPrefix + value).setStyle(fallbackStyle);
+    private List<TranslatedRun> parseRuns(String value) {
+        List<TranslatedRun> runs = new ArrayList<>();
+        // A stack rather than a single "current" segment: when a closing marker is lost, text
+        // after a later, intact pair returns to the still-open outer style instead of the
+        // fallback. A closing marker for a segment that is not open is dropped, because the
+        // translator moved it away from the text it belonged to. The stack holds marker ids, not
+        // Segment records: records compare by value, and two runs with the same style and text
+        // (the repeated "O" in a per-letter coloured "NOOO") must stay distinct.
+        Deque<Integer> open = new ArrayDeque<>();
+        Matcher matcher = MARKER_TOKEN_PATTERN.matcher(value);
+        int cursor = 0;
+        int markerCount = 0;
+        int ignoredMarkers = 0;
+        while (matcher.find()) {
+            addRun(runs, value.substring(cursor, matcher.start()), segmentAt(open.peek()));
+            cursor = matcher.end();
+            markerCount++;
+
+            Integer id = parseSegmentId(matcher.group(2));
+            if (id == null) {
+                ignoredMarkers++;
+                continue;
+            }
+            if (matcher.group(1).isEmpty()) {
+                // Korean output was observed repeating an opening marker back to back.
+                if (!id.equals(open.peek())) {
+                    open.push(id);
+                }
+            } else if (open.contains(id)) {
+                while (!id.equals(open.pop())) {
+                    // Closing an outer marker also closes markers left open inside it.
+                }
+            } else {
+                ignoredMarkers++;
+            }
+        }
+        addRun(runs, value.substring(cursor), segmentAt(open.peek()));
+
+        // Repaired markers are routine on some servers, so per-message WARN output would only add
+        // noise. Counts are enough to tell a damaged response from a missing one when debugging.
+        if (ignoredMarkers > 0 || !open.isEmpty() || markerCount != segments.size() * 2) {
+            LOGGER.debug(
+                "Repaired translation markers: segments={}, markersFound={}, ignoredMarkers={}, unclosedMarkers={}",
+                segments.size(),
+                markerCount,
+                ignoredMarkers,
+                open.size()
+            );
+        }
+        return runs;
+    }
+
+    private Integer parseSegmentId(String id) {
+        int index;
+        try {
+            index = Integer.parseInt(id);
+        } catch (NumberFormatException invalid) {
+            // \d also matches supplementary-plane digits that Integer.parseInt cannot read
+            // per char; such a token cannot be attributed and is only removed.
+            return null;
+        }
+        return index >= 0 && index < segments.size() ? index : null;
+    }
+
+    private Segment segmentAt(Integer id) {
+        return id == null ? null : segments.get(id);
+    }
+
+    private static void addRun(List<TranslatedRun> runs, String text, Segment segment) {
+        if (!text.isEmpty()) {
+            runs.add(new TranslatedRun(text, segment));
+        }
+    }
+
+    private static Segment styledNeighbour(List<TranslatedRun> runs, int index, int step) {
+        for (int candidate = index + step; candidate >= 0 && candidate < runs.size(); candidate += step) {
+            Segment segment = runs.get(candidate).segment();
+            if (segment != null) {
+                return segment;
+            }
+        }
+        return null;
     }
 
     private static PrefixMatch extractLeadingSpeakerPrefix(String plainText) {
@@ -159,35 +258,11 @@ final class StyledTranslationTemplate {
         return new PrefixMatch(prefix, prefix.length());
     }
 
-    private SegmentMatch findNextSegment(String value, int cursor) {
-        SegmentMatch earliest = null;
-        for (Segment segment : segments) {
-            int startIndex = value.indexOf(segment.openToken(), cursor);
-            if (startIndex < 0) {
-                continue;
-            }
-
-            if (earliest == null || startIndex < earliest.startIndex()) {
-                earliest = new SegmentMatch(segment, startIndex);
-            }
-        }
-        return earliest;
-    }
-
     private static void appendLiteral(MutableComponent target, String text, Style style) {
         if (text == null || text.isEmpty()) {
             return;
         }
         target.append(Component.literal(text).setStyle(mergeWithDefaultStyle(style)));
-    }
-
-    private static String normalizeMarkerTokens(String value) {
-        // Some translation backends insert whitespace inside marker names (for example,
-        // "[[/CG T_22]]"). Canonicalize only complete Chatglot-shaped tokens so ordinary
-        // translated whitespace and message text remain untouched.
-        return RELAXED_TOKEN_PATTERN.matcher(value).replaceAll(result ->
-            "[[" + (result.group(1).isEmpty() ? "" : "/") + "CGT_" + result.group(2) + "]]"
-        );
     }
 
     private static boolean isInsertedWhitespaceBetweenSymbols(String gap, Segment previous, Segment next) {
@@ -223,16 +298,6 @@ final class StyledTranslationTemplate {
         return value != null && !value.isEmpty() && value.codePoints().noneMatch(Character::isLetterOrDigit);
     }
 
-    private static String describeCodePoints(String value, int limit) {
-        if (value == null || value.isEmpty()) {
-            return "<empty>";
-        }
-        return value.codePoints()
-            .limit(limit)
-            .mapToObj(codePoint -> String.format("U+%04X", codePoint))
-            .collect(java.util.stream.Collectors.joining(" "));
-    }
-
     private static Style mergeWithDefaultStyle(Style style) {
         if (style == null) {
             return DEFAULT_TEXT_STYLE;
@@ -240,16 +305,17 @@ final class StyledTranslationTemplate {
         return style.applyTo(DEFAULT_TEXT_STYLE);
     }
 
-    private record Segment(String openToken, String closeToken, Style style, String originalText) {
+    private record Segment(Style style, String originalText) {
         private Segment {
-            Objects.requireNonNull(openToken, "openToken");
-            Objects.requireNonNull(closeToken, "closeToken");
             Objects.requireNonNull(originalText, "originalText");
             style = mergeWithDefaultStyle(style);
         }
     }
 
-    private record SegmentMatch(Segment segment, int startIndex) {
+    private record StyledRun(Style style, StringBuilder text) {
+    }
+
+    private record TranslatedRun(String text, Segment segment) {
     }
 
     private record PrefixMatch(String prefix, int prefixLength) {

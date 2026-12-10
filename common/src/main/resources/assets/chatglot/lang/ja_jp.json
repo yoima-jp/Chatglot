@@ -82,6 +82,8 @@
   "chatglot.config.overwrite_translation": "翻訳結果で原文チャットを置換",
   "chatglot.config.show_translation_prefix": "翻訳プレフィックスを表示",
   "chatglot.config.preserve_leading_speaker_prefix": "先頭の <ユーザー名> を翻訳対象から外す",
+  "chatglot.config.preserve_text_styles": "チャットの色や書式を翻訳に残す",
+  "chatglot.config.preserve_text_styles.description": "オフにすると、チャットを書式なしの文として翻訳します。ランク表示や色分けの多いサーバーでは訳が自然になりますが、翻訳した行の色・書式・クリックできるリンクはなくなります。",
   "chatglot.config.show_book_translate_button": "本の翻訳ボタンを表示",
   "chatglot.config.show_book_translate_button.description": "オフでも記入済みの本と書見台は G キーで翻訳できます。本と羽根ペンはボタンのみで操作するため、オフにすると翻訳できません。",
   "chatglot.config.target_language": "翻訳先言語",

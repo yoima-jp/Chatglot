@@ -458,6 +458,12 @@ function jsonResponse(data) {
             "chatglot.config.preserve_leading_speaker_prefix",
             config.preserveLeadingSpeakerPrefix
         );
+        BooleanOption preserveTextStyles = new BooleanOption(
+            "preserve_text_styles",
+            ConfigText.translatable("chatglot.config.preserve_text_styles"),
+            ConfigText.translatable("chatglot.config.preserve_text_styles.description"),
+            config.preserveTextStyles
+        );
         BooleanOption showBookTranslateButton = new BooleanOption(
             "show_book_translate_button",
             ConfigText.translatable("chatglot.config.show_book_translate_button"),
@@ -721,6 +727,7 @@ function jsonResponse(data) {
             .addOption(overwriteOriginal)
             .addOption(showTranslationPrefix)
             .addOption(preserveSpeakerPrefix)
+            .addOption(preserveTextStyles)
             .addOption(showBookTranslateButton)
             .addOption(useSharedAppData)
             .addOption(requestTimeout)
@@ -1051,6 +1058,7 @@ function jsonResponse(data) {
             case "overwrite_translation" -> config.overwriteOriginalWithTranslation = (Boolean) draft;
             case "show_translation_prefix" -> config.showTranslationPrefix = (Boolean) draft;
             case "preserve_leading_speaker_prefix" -> config.preserveLeadingSpeakerPrefix = (Boolean) draft;
+            case "preserve_text_styles" -> config.preserveTextStyles = (Boolean) draft;
             case "show_book_translate_button" -> config.showBookTranslateButton = (Boolean) draft;
             case "use_shared_appdata_settings" -> config.useSharedAppDataSettings = (Boolean) draft;
             case "request_timeout" -> config.requestTimeoutSeconds = (Integer) draft;

@@ -49,7 +49,7 @@ final class SignTranslationController {
         // layer so active chat lines cannot cover the translation panel.
         HudElementRegistry.attachElementAfter(
             VanillaHudElements.CHAT, Identifier.fromNamespaceAndPath("chatglot", "sign_translation"),
-            (graphics, deltaTracker) -> controller.render(graphics)
+            graphics -> controller.render(graphics)
         );
         return controller.translateKey;
     }

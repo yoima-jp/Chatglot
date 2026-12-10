@@ -88,7 +88,7 @@ public final class BookTranslationController {
 
     private void registerScreenEvents(Screen screen, ScreenState state) {
         ScreenEvents.afterTick(screen).register(ignored -> tick(screen, state));
-        ScreenEvents.afterExtract(screen).register((ignored, graphics, mouseX, mouseY, delta) ->
+        ScreenEvents.afterExtract(screen).register((ignored, graphics) ->
             renderPage(screen, state, graphics));
         if (screen instanceof BookViewScreen) {
             ScreenKeyboardEvents.beforeKeyPress(screen).register((ignored, event) -> {
@@ -121,7 +121,7 @@ public final class BookTranslationController {
         int left = Integer.MAX_VALUE;
         int right = Integer.MIN_VALUE;
         for (AbstractWidget widget : Screens.getWidgets(screen)) {
-            if (widget instanceof Button button && button.visible && button.getY() == rowY) {
+            if (widget instanceof Button button && button.isVisible() && button.getY() == rowY) {
                 left = Math.min(left, button.getX());
                 right = Math.max(right, button.getX() + button.getWidth());
             }
@@ -361,19 +361,19 @@ public final class BookTranslationController {
             // The vanilla value listener writes every edit into pages, which saveChanges sends
             // to both the local ItemStack and the server. Hiding and disabling the widget keeps
             // translated text strictly presentational and prevents typing from reaching it.
-            page.visible = false;
+            page.setVisible(false);
             page.active = false;
             if (screen.getFocused() == page) {
                 screen.clearFocus();
             }
             state.editablePageSuppressed = true;
         } else if (state.editablePageSuppressed) {
-            page.visible = true;
+            page.setVisible(true);
             page.active = true;
             screen.setFocused(page);
             state.editablePageSuppressed = false;
         } else {
-            page.visible = true;
+            page.setVisible(true);
             page.active = true;
         }
     }

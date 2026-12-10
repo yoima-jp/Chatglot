@@ -1,5 +1,5 @@
 plugins {
-    id 'net.fabricmc.fabric-loom' version '1.17.12' apply false
+    id 'net.fabricmc.fabric-loom' version '1.19.7' apply false
 }
 
 // Plain semantic versioning from gradle.properties. The earlier date-based scheme (yy.MM.dd-mcX)
@@ -90,7 +90,9 @@ subprojects {
         it.options.release = rootProject.java_version as Integer
     }
 
-    processResources {
+    // Every source set, including the gametest and voiceMultiplayer test mods, expands the same
+    // properties so their dependency ranges follow a Minecraft port instead of staying hardcoded.
+    tasks.withType(ProcessResources).configureEach {
         def props = new LinkedHashMap(providers.gradlePropertiesPrefixedBy('').get())
         props.put("mod_version", rootProject.version.toString())
         inputs.properties(props)

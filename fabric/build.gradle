@@ -2,8 +2,8 @@ dependencies {
     compileOnly "de.maxhenkel.voicechat:voicechat-api:${rootProject.voicechat_api_version}"
     implementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
-    // ModDeck reuses version 0.1.0 for Minecraft 26.2 and 26.3. Use the
-    // checksum-pinned 26.3 artifact selected by the root download task.
+    // Use the checksum-pinned ModDeck jar from the root download task; the moddeck_*
+    // properties in gradle.properties explain why it is pinned.
     implementation files(rootProject.moddeck_jar)
     // Lingua is embedded as a nested jar; its Kotlin/Moshi dependencies therefore
     // must be embedded explicitly as well instead of relying on Gradle's runtime
@@ -377,6 +377,13 @@ tasks.named('runClientGameTest') {
         .orElse(providers.systemProperty('chatglot.voice.gametest.model-dir'))
         .getOrElse('')
     systemProperty('chatglot.voice.gametest.model-dir', modelDirectory)
+    // Minecraft 26.4 accepts --graphicsBackend opengl|vulkan. The game tests resize the window while a
+    // world is rendering, which lost the Vulkan device on an NVIDIA RTX 3060 (driver 610.88), so this
+    // lets a run pick OpenGL. The run directory is wiped first, so options.txt cannot carry it.
+    def graphicsBackend = providers.gradleProperty('gametest_graphics_backend').map { it.trim() }.getOrElse('')
+    if (!graphicsBackend.isEmpty()) {
+        args '--graphicsBackend', graphicsBackend
+    }
     if (!voiceGameTestSvcEnabled) {
         jvmArgs '-Xlog:class+load=info:file=voice-gametest-classload.log'
     }

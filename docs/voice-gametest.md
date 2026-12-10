@@ -1,13 +1,13 @@
 # Voice caption client game test
 
-This client game test exercises caption lifecycle and UI in a real Minecraft 26.3 Fabric client and a singleplayer world. With SVC enabled, it streams a generated speech clip through a real SVC entity audio channel and Opus encoder, waits for the complete 20 ms frame stream, verifies Chatglot's per-frame gates, recognizes the utterance with local `whisper-base`, and asserts the transcript appears under the speaking entity's UUID. It then mutes that entity through SVC's client volume config and proves the received frames are rejected as muted without creating another caption. The SVC run captures the recognized caption in the HUD (the streamed source is a pig entity), rendering screenshots, and voice-settings screenshots. The no-SVC run asserts that the voice settings category is absent and takes no voice-settings screenshots.
+This client game test exercises caption lifecycle and UI in a real Minecraft 26.4 Fabric client and a singleplayer world. With SVC enabled, it streams a generated speech clip through a real SVC entity audio channel and Opus encoder, waits for the complete 20 ms frame stream, verifies Chatglot's per-frame gates, recognizes the utterance with local `whisper-base`, and asserts the transcript appears under the speaking entity's UUID. It then mutes that entity through SVC's client volume config and proves the received frames are rejected as muted without creating another caption. The SVC run captures the recognized caption in the HUD (the streamed source is a pig entity), rendering screenshots, and voice-settings screenshots. The no-SVC run asserts that the voice settings category is absent and takes no voice-settings screenshots.
 
 ## Requirements
 
 - Java 25 and the repository's normal Gradle prerequisites.
 - Windows with an installed SAPI voice for the generated speech fixture.
 - For the SVC end-to-end run: the complete `whisper-base` model directory, installed outside the repository before launch. The test fails if SVC is loaded but the model or generated WAV is missing.
-- Simple Voice Chat Fabric `2.6.27+26.3`, pinned by Modrinth version ID `x9jLR94Q` and SHA-512 `f2de66761c0f249bb0f9a4b348f98b97ab4e89d3ed3fd37638420364b7431b757933aa08c0cc3e7ba3dd85a602d6c2de313c2309fc587e93cabf31fc5f6df27e`. Gradle downloads and verifies the jar under `fabric/build/voice-gametest-deps/`; it is used only by the gametest development launch.
+- Simple Voice Chat Fabric `2.6.27+26.4`, pinned by Modrinth version ID `w85ffdYQ` and SHA-512 `941148742d9689781725619297e8c98d1175f574644b87f2b7eebb02c67fab9d159b3eac492aa036ddb01bbc137a68c177693dc9b63b136357bb87649b7f5191`. Gradle downloads and verifies the jar under `fabric/build/voice-gametest-deps/`; it is used only by the gametest development launch.
 
 If `%TEMP%\chatglot-whisper\whisper-base` does not exist, fetch the catalog models outside the repository with the existing tooling (the script downloads each catalog model into its own subdirectory):
 
@@ -26,6 +26,8 @@ The `whisper-base` folder contains `base-encoder.int8.onnx`, `base-decoder.int8.
 The test stages the files into the run's game directory. It does not download the model itself.
 
 ## Runs
+
+Minecraft 26.4 renders with Vulkan by default. On an NVIDIA RTX 3060 (driver 610.88), the test's in-world window resize lost the Vulkan device (`VK_ERROR_DEVICE_LOST`) before any Chatglot assertion ran. Add `-Pgametest_graphics_backend=opengl` to any run below to launch with `--graphicsBackend opengl`; the run directory is recreated for every launch, so `options.txt` cannot carry this setting.
 
 Run the no-SVC case:
 

@@ -40,7 +40,7 @@ public final class VoiceCaptionController {
         HudElementRegistry.attachElementAfter(
             VanillaHudElements.CHAT,
             Identifier.fromNamespaceAndPath("chatglot", "voice_captions"),
-            (graphics, deltaTracker) -> controller.render(graphics)
+            graphics -> controller.render(graphics)
         );
     }
 

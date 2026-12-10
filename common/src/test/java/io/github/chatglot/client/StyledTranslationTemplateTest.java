@@ -208,7 +208,7 @@ class StyledTranslationTemplateTest {
     }
 
     private static TextColor colorOf(Component component, String text) {
-        return component.visit(
+        return component.visitUnbounded(
             (style, string) -> string.equals(text) ? Optional.ofNullable(style.getColor()) : Optional.empty(),
             Style.EMPTY
         ).orElse(null);

@@ -74,9 +74,12 @@ final class StyledTranslationTemplate {
 
         List<StyledRun> runs = new ArrayList<>();
         int[] remainingPrefixLength = {prefixMatch.prefixLength()};
-        originalMessage.visit((style, string) -> {
+        // Since 26.4, visit() stops after FormattedText.DEFAULT_MAX_ITERATION parts and returns the
+        // given value; visitUnbounded() is the old behaviour. Chat components come from the server,
+        // so keep the bound and translate an oversized message as plain text instead.
+        Optional<Boolean> iterationLimitReached = originalMessage.visit((style, string) -> {
             if (string == null || string.isEmpty()) {
-                return Optional.empty();
+                return Optional.<Boolean>empty();
             }
 
             String remainder = string;
@@ -86,7 +89,7 @@ final class StyledTranslationTemplate {
                 remainingPrefixLength[0] -= consumed;
             }
             if (remainder.isEmpty()) {
-                return Optional.empty();
+                return Optional.<Boolean>empty();
             }
 
             Style merged = mergeWithDefaultStyle(style);
@@ -99,9 +102,13 @@ final class StyledTranslationTemplate {
             } else {
                 runs.add(new StyledRun(merged, new StringBuilder(remainder)));
             }
-            return Optional.empty();
-        }, Style.EMPTY);
+            return Optional.<Boolean>empty();
+        }, Boolean.TRUE, Style.EMPTY);
 
+        if (iterationLimitReached.isPresent()) {
+            String body = plainText == null ? "" : plainText.substring(prefixMatch.prefixLength());
+            return new StyledTranslationTemplate(body, List.of(), Style.EMPTY, prefixMatch.prefix());
+        }
         if (runs.isEmpty()) {
             String body = plainText == null ? originalMessage.getString() : plainText.substring(prefixMatch.prefixLength());
             return new StyledTranslationTemplate(body, List.of(), originalMessage.getStyle(), prefixMatch.prefix());

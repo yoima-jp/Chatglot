@@ -351,13 +351,19 @@ function jsonResponse(data) {
 
     /** Rebuilds runtime-dependent choices immediately before opening the screen. */
     public static void refreshRegistration() {
+        Screen screenBeingReplaced = currentScreen();
+        VoiceModelSnapshot snapshot = registerMainDefinition();
+        watchVoiceModelStatusAfterScreenOpens(snapshot, screenBeingReplaced);
+    }
+
+    private static VoiceModelSnapshot registerMainDefinition() {
         ChatglotRuntime runtime = ChatglotRuntime.get();
         ChatglotConfig config = runtime.configManager().get();
         var statusAtBuild = runtime.voiceCaptionService().localSpeechModelStatus(config.voiceLocalModelId);
         VoiceCaptionDrafts voiceDrafts = pendingVoiceCaptionDrafts;
         pendingVoiceCaptionDrafts = null;
         ConfigScreenApi.registerOrReplace(buildMainDefinition(runtime, config, voiceDrafts));
-        watchVoiceModelStatusAfterScreenOpens(runtime, config, config.voiceLocalModelId, statusAtBuild);
+        return new VoiceModelSnapshot(runtime, config, config.voiceLocalModelId, statusAtBuild);
     }
 
     private static ConfigDefinition buildMainDefinition(
@@ -1318,24 +1324,27 @@ function jsonResponse(data) {
         refreshScreen();
     }
 
-    private static void watchVoiceModelStatusAfterScreenOpens(
-        ChatglotRuntime runtime,
-        ChatglotConfig config,
-        String modelId,
-        VoiceCaptionService.LocalSpeechStatus statusAtBuild
-    ) {
+    /**
+     * @param screenBeingReplaced the screen an opener is about to replace, or {@code null} after an
+     *     in-place refresh. ModDeck 0.2.0 refreshes by rebuilding the same screen instance, so only
+     *     an open (not a refresh) can be recognized by the active screen changing.
+     */
+    private static void watchVoiceModelStatusAfterScreenOpens(VoiceModelSnapshot snapshot, Screen screenBeingReplaced) {
+        ChatglotRuntime runtime = snapshot.runtime();
+        ChatglotConfig config = snapshot.config();
+        String modelId = snapshot.modelId();
+        VoiceCaptionService.LocalSpeechStatus statusAtBuild = snapshot.statusAtBuild();
         if (!isVoiceLocalModelActive(config, modelId)) {
             voiceModelStatusWatchGeneration.incrementAndGet();
             return;
         }
         Minecraft client = Minecraft.getInstance();
-        Screen previousScreen = currentScreen();
         long watchGeneration = voiceModelStatusWatchGeneration.incrementAndGet();
-        // Registration runs just before ModDeck replaces the screen. Defer until the new screen is active,
+        // An opener registers just before it replaces the screen. Defer until the new screen is active,
         // then monitor the engine without blocking Minecraft's client thread.
         client.execute(() -> {
             Screen openedScreen = currentScreen();
-            if (openedScreen == null || openedScreen == previousScreen
+            if (openedScreen == null || openedScreen == screenBeingReplaced
                 || watchGeneration != voiceModelStatusWatchGeneration.get()
                 || !isVoiceLocalModelActive(config, modelId)) {
                 return;
@@ -1677,18 +1686,38 @@ function jsonResponse(data) {
         if (client == null || client.gui == null) {
             return;
         }
-        // Only rebuild while the player is still looking at a ModDeck config screen. Reopening a
-        // screen the player closed would interrupt gameplay, and the next normal open re-registers
-        // the definition with fresh state anyway.
-        if (!ChatglotModDeckScreenOpener.isConfigScreenOpen()) {
+        // Model downloads and catalog requests finish on worker threads. The refresh result is only
+        // meaningful on the render thread (see ChatglotModDeckScreenOpener.Refresher), and the draft
+        // capture below must read the same definition the screen is showing.
+        if (!client.isSameThread()) {
+            client.execute(ChatglotModDeckConfig::refreshScreen);
+            return;
+        }
+        ConfigDefinition previous = ConfigRegistry.get(ChatglotConstants.MOD_ID).orElse(null);
+        if (previous == null) {
             return;
         }
         // Rebuilding the definition replaces every option instance, so carry voice drafts into the next one.
         pendingVoiceCaptionDrafts = captureVoiceCaptionDrafts();
-        // Recreate the screen so dynamic model lists and status text are rebuilt.
-        // ModDeckApi is client-only in the substituted ModDeck project, so navigation is
-        // delegated to the fabric module while the common module keeps the definitions.
-        ChatglotModDeckScreenOpener.refresh();
+        VoiceModelSnapshot snapshot = registerMainDefinition();
+        // ModDeck has no public query for the screen's selected mod, so the refresh itself is the
+        // check. The advanced screen is not refreshed: it only holds buttons and reports through chat.
+        if (!ChatglotModDeckScreenOpener.refresh(ChatglotConstants.MOD_ID)) {
+            // The settings are closed or another mod is selected. Restore the previous definition so
+            // drafts captured above do not reappear when ModDeck's sidebar reopens Chatglot later;
+            // Chatglot's own openers rebuild the definition from the saved config anyway.
+            ConfigScreenApi.registerOrReplace(previous);
+            return;
+        }
+        watchVoiceModelStatusAfterScreenOpens(snapshot, null);
+    }
+
+    private record VoiceModelSnapshot(
+        ChatglotRuntime runtime,
+        ChatglotConfig config,
+        String modelId,
+        VoiceCaptionService.LocalSpeechStatus statusAtBuild
+    ) {
     }
 
     private record VoiceCaptionDrafts(

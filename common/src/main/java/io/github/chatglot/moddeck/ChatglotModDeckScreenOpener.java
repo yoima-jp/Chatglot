@@ -21,24 +21,17 @@ public final class ChatglotModDeckScreenOpener {
     }
 
     /**
-     * Rebuilds the config screen that is already open instead of opening another one.
+     * Rebuilds an open config screen in place after its definition was replaced.
      *
-     * <p>ModDeck 0.1.0 always builds a fresh screen with the first category selected, no scroll
-     * offset and the caller-supplied parent, so the fabric module carries that state over itself.</p>
+     * <p>Backed by {@code ModDeckApi.refreshConfigScreen} (ModDeck 0.2.0+), which keeps the same
+     * screen instance with its parent, search query, category and scroll position. Callers must
+     * be on the render thread: off that thread ModDeck only queues the work and reports
+     * {@code true}, so the result would no longer say whether the screen was showing.</p>
      */
+    @FunctionalInterface
     public interface Refresher {
-        /**
-         * Whether the active screen is a ModDeck config screen that {@link #refresh()} can rebuild.
-         * Callers capture state that only applies to an open screen after this returns {@code true}.
-         */
-        boolean isConfigScreenOpen();
-
-        /**
-         * Rebuilds the open config screen in place, keeping the selected mod, the active category,
-         * the scroll position and the original parent. Does nothing when the active screen is not a
-         * ModDeck config screen.
-         */
-        void refresh();
+        /** @return whether the active screen was showing {@code modId} and has been rebuilt */
+        boolean refresh(String modId);
     }
 
     private static volatile Opener opener;
@@ -70,18 +63,9 @@ public final class ChatglotModDeckScreenOpener {
         current.open(modId, parent);
     }
 
-    /** Whether a ModDeck config screen is open; {@code false} when no refresher is installed. */
-    public static boolean isConfigScreenOpen() {
+    /** See {@link Refresher#refresh}; {@code false} when no refresher is installed. */
+    public static boolean refresh(String modId) {
         Refresher current = refresher;
-        return current != null && current.isConfigScreenOpen();
-    }
-
-    public static void refresh() {
-        Refresher current = refresher;
-        if (current == null) {
-            throw new IllegalStateException("No ChatglotModDeckScreenOpener refresher installed; "
-                + "ChatglotFabricClient must initialize the refresher on the client side.");
-        }
-        current.refresh();
+        return current != null && current.refresh(modId);
     }
 }

@@ -47,7 +47,7 @@ body:
     id: minecraft_version
     attributes:
       label: Minecraft version
-      placeholder: "26.3"
+      placeholder: "26.4"
     validations:
       required: true
   - type: input

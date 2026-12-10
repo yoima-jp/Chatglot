@@ -337,7 +337,8 @@ public final class VoiceCaptionRenderer {
         // Minecraft's splitter only sees spaces as word boundaries, so keep mixed-script words intact here.
         List<String> pieces = new ArrayList<>();
         for (FormattedText piece : font.splitIgnoringLanguage(Component.literal(unit), MAX_LINE_WIDTH)) {
-            String value = piece.getString();
+            // 26.4 removed FormattedText.getString(); each piece is a slice of unit, so this bound never truncates.
+            String value = piece.getString(unit.length());
             if (!value.isBlank()) {
                 pieces.add(value);
             }

@@ -705,7 +705,7 @@ public final class ChatInputTranslationController {
         }
 
         @Override
-        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
             // 26.x の GUI は同じ層の中で HUD のスプライト（ハート・ホットバー）を後から重ねることがあり、
             // 実機スクリーンショットでは帯の文字の上にハートが描かれていた。新しい層に上げて HUD より手前に出す。
             graphics.nextStratum();
@@ -764,7 +764,7 @@ public final class ChatInputTranslationController {
         }
 
         @Override
-        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
             // プレビュー帯と同じ理由で HUD より手前の層に上げる。後から追加されるボタンとリストもこの層に乗る。
             graphics.nextStratum();
             graphics.fill(getX(), getY(), getRight(), getBottom(), 0xF0101010);
@@ -785,7 +785,7 @@ public final class ChatInputTranslationController {
         }
 
         @Override
-        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        protected void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
             graphics.text(Minecraft.getInstance().font, getMessage(), getX(), getY(), 0xFFAAAAAA);
         }
 
@@ -856,15 +856,14 @@ public final class ChatInputTranslationController {
         }
 
         @Override
-        public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
-                                   boolean hovered, float delta) {
+        public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
             graphics.text(Minecraft.getInstance().font, getNarration(), getContentX(), getContentY(),
                 hovered ? 0xFFFFFF55 : 0xFFFFFFFF, true);
         }
 
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-            // 26.3 では InputConstants.MOUSE_BUTTON_LEFT が 1 になっているため、GLFW の 0 を直書きしない。
+            // 26.3 以降（26.4 も同じ）は InputConstants.MOUSE_BUTTON_LEFT が 1 になっているため、GLFW の 0 を直書きしない。
             if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
                 list.setSelected(this);
                 selectLanguage(Minecraft.getInstance().gui.screen(), state, option);

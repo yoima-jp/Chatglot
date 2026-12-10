@@ -17,7 +17,6 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
-import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -183,7 +182,7 @@ public final class ChatInputTranslationScreenshotTest implements FabricClientGam
 
     static void clickButton(ClientGameTestContext context, ChatScreen screen, String translationKey) {
         Button button = findButton(context, screen, translationKey);
-        boolean active = context.computeOnClient(client -> button.active && button.visible);
+        boolean active = context.computeOnClient(client -> button.active && button.isVisible());
         if (!active) {
             throw new IllegalStateException("Chat control " + translationKey + " is not active.");
         }
@@ -245,8 +244,8 @@ public final class ChatInputTranslationScreenshotTest implements FabricClientGam
         });
         context.getInput().setCursorPos(position[0], position[1]);
         double[] cursor = context.computeOnClient(client -> new double[] {
-            MouseHandler.getScaledXPos(client.getWindow(), client.mouseHandler.xpos()),
-            MouseHandler.getScaledYPos(client.getWindow(), client.mouseHandler.ypos())
+            client.mouseHandler.getScaledXPos(client.getWindow()),
+            client.mouseHandler.getScaledYPos(client.getWindow())
         });
         // isMouseOver is false for inactive widgets, but the disabled command case still needs a hover.
         boolean overButton = context.computeOnClient(client -> cursor[0] >= button.getX()

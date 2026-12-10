@@ -612,10 +612,11 @@ public final class VoiceCaptionScreenshotTest {
     }
 
     /**
-     * Rebuilds the config screen from Chatglot's own refresh path while the voice category is
-     * selected, and asserts that the replacement keeps the tab, the scroll position and the
-     * original parent. The workaround behind this reads private ModDeck fields, so a ModDeck
-     * upgrade that renames one of them would otherwise degrade silently.
+     * Refreshes the config screen from Chatglot's own refresh path while the voice category is
+     * selected, and asserts that the refreshed screen shows the replacement definition while
+     * keeping the tab, the scroll position and the original parent. ModDeck 0.2.0 promises this
+     * through ModDeckApi.refreshConfigScreen; the check reads private ModDeck fields only to
+     * observe the result.
      */
     private static void verifyRefreshKeepsScreenState(ClientGameTestContext context) {
         SettingsViewport viewport = new SettingsViewport(1920, 1080, 2, 2, "gui2");
@@ -633,16 +634,26 @@ public final class VoiceCaptionScreenshotTest {
                 + "verify the scroll position.");
         }
 
-        // Changing the recognition provider runs Chatglot's refresh callback, which rebuilds the screen.
+        ConfigDefinition definitionBefore = context.computeOnClient(client ->
+            selectedDefinition(requireActiveScreen(client, screen)));
+        // Changing the recognition provider runs Chatglot's refresh callback, which re-registers the
+        // definition and asks ModDeck to refresh the open screen.
         setVoiceOptionDraft(context, screen, "voice_recognition_provider", "openai_compatible");
         context.waitTicks(3);
         Screen rebuilt = activeScreen(context);
         if (rebuilt == null) {
             throw new AssertionError("The config screen closed while the recognition provider changed.");
         }
-        if (rebuilt == screen) {
-            throw new AssertionError("The recognition-provider change did not rebuild the config screen.");
-        }
+        // The screen instance may stay the same (ModDeck refreshes in place), so check what it shows.
+        context.runOnClient(client -> {
+            ConfigDefinition shown = selectedDefinition(requireActiveScreen(client, rebuilt));
+            if (shown == definitionBefore) {
+                throw new AssertionError("The recognition-provider change did not refresh the config screen.");
+            }
+            if (shown != ConfigRegistry.get(ChatglotConstants.MOD_ID).orElseThrow()) {
+                throw new AssertionError("The refreshed config screen shows a stale definition.");
+            }
+        });
         String categoryId = context.computeOnClient(client -> activeCategoryId(requireActiveScreen(client, rebuilt)));
         if (!"voice_captions".equals(categoryId)) {
             throw new AssertionError("The rebuilt config screen lost the voice category; selected=" + categoryId);
@@ -687,7 +698,7 @@ public final class VoiceCaptionScreenshotTest {
      *
      * <p>Two conditions from the investigation list cannot be captured here:</p>
      * <ul>
-     *   <li>ModDeck's UI-scale selector: this pinned ModDeck build (0.1.0-mc26.3) has none. The only
+     *   <li>ModDeck's UI-scale selector: this pinned ModDeck build (0.2.0) has none. The only
      *   selector at the top right is the theme selector, and {@code uiScale} is derived from the
      *   logical width ({@code < 760 -> 0.5}), so the 1280x720 capture below is the only way to reach
      *   the other scale. If a later ModDeck adds a UI-scale widget, click it at the same spot.</li>
@@ -1058,8 +1069,9 @@ public final class VoiceCaptionScreenshotTest {
     }
 
     /**
-     * Changes the recognition provider and returns the screen to keep inspecting. Chatglot rebuilds and
-     * re-registers its config screen from the provider's change callback, so the previous screen goes stale.
+     * Changes the recognition provider and returns the screen to keep inspecting. The provider's change
+     * callback re-registers Chatglot's definition; ModDeck 0.2.0 refreshes the open screen in place, but
+     * following whichever screen is active keeps this helper independent of how ModDeck refreshes.
      */
     private static Screen changeVoiceProvider(ClientGameTestContext context, Screen configScreen, String provider) {
         setVoiceOptionDraft(context, configScreen, "voice_recognition_provider", provider);

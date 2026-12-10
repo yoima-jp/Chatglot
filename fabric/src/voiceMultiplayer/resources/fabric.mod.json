@@ -16,9 +16,9 @@
     "chatglot-voice-multiplayer.mixins.json"
   ],
   "depends": {
-    "fabricloader": ">=0.19.5",
-    "minecraft": "26.3.x",
-    "fabric-api": ">=0.161.0",
+    "fabricloader": "${fabric_loader_version_range}",
+    "minecraft": "${supported_minecraft_version_range}",
+    "fabric-api": "${fabric_api_version_range}",
     "chatglot": "*",
     "voicechat": "*"
   }

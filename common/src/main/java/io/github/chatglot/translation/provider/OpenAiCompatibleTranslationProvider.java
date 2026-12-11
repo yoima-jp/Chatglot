@@ -37,7 +37,7 @@ public final class OpenAiCompatibleTranslationProvider implements TranslationPro
             chatCompletions ? "chat/completions" : "responses"
         );
         JsonObject payload = chatCompletions
-            ? buildChatCompletionsPayload(request, model)
+            ? buildChatCompletionsPayload(request, model, config.openaiCompatibleReasoningEffort)
             : buildOpenResponsesPayload(request, model);
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint)
@@ -73,13 +73,22 @@ public final class OpenAiCompatibleTranslationProvider implements TranslationPro
         return payload;
     }
 
-    private static JsonObject buildChatCompletionsPayload(TranslationRequest request, String model) {
+    private static JsonObject buildChatCompletionsPayload(
+        TranslationRequest request,
+        String model,
+        String reasoningEffort
+    ) {
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         JsonArray messages = new JsonArray();
         messages.add(message("system", SYSTEM_PROMPT));
         messages.add(message("user", TranslationPromptBuilder.buildStandardPrompt(request)));
         payload.add("messages", messages);
+        if (reasoningEffort != null && !reasoningEffort.isBlank()) {
+            // Short prompts like chat lines do not need extended thinking; "none" lets providers such as
+            // DeepSeek answer immediately. Blank config means the field is omitted entirely.
+            payload.addProperty("reasoning_effort", reasoningEffort.trim());
+        }
         return payload;
     }
 

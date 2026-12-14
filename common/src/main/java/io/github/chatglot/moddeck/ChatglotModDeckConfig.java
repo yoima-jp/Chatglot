@@ -566,6 +566,14 @@ function jsonResponse(data) {
         );
         StringOption customKey = stringOption("openai_compatible_key", "chatglot.config.openai_compatible_key", config.openaiCompatibleApiKey, 256);
         StringOption customModel = stringOption("openai_compatible_model", "chatglot.config.openai_compatible_model", config.openaiCompatibleModel, 128);
+        SelectorOption<OpenAiCompatibleReasoningOption> customReasoning = selectorOption(
+            "openai_compatible_reasoning_effort",
+            "chatglot.config.openai_compatible_reasoning_effort",
+            OpenAiCompatibleReasoningOption.fromConfigValue(config.openaiCompatibleReasoningEffort),
+            List.of(OpenAiCompatibleReasoningOption.values()),
+            new EnumCodec<>(OpenAiCompatibleReasoningOption.class),
+            value -> ConfigText.translatable("chatglot.config.openai_compatible_reasoning_effort." + value.name().toLowerCase(Locale.ROOT))
+        );
         StringOption geminiKey = stringOption("gemini_key", "chatglot.config.gemini_key", config.geminiApiKey, 256);
         SelectorOption<String> geminiModel = selectorOption(
             "gemini_model",
@@ -810,6 +818,7 @@ function jsonResponse(data) {
             .addOption(customProtocol)
             .addOption(customKey)
             .addOption(customModel)
+            .addOption(customReasoning)
             .categoryKey(CAT_GEMINI, "chatglot.config.category.provider.gemini")
             .addOption(geminiKey)
             .buttonOption("gemini_get_api_key", ConfigText.translatable("chatglot.config.gemini_get_api_key"),
@@ -1098,6 +1107,7 @@ function jsonResponse(data) {
             case "openai_compatible_protocol" -> config.openaiCompatibleProtocol = ((OpenAiCompatibleProtocolOption) draft).id();
             case "openai_compatible_key" -> config.openaiCompatibleApiKey = (String) draft;
             case "openai_compatible_model" -> config.openaiCompatibleModel = (String) draft;
+            case "openai_compatible_reasoning_effort" -> config.openaiCompatibleReasoningEffort = ((OpenAiCompatibleReasoningOption) draft).id();
             case "gemini_key" -> config.geminiApiKey = (String) draft;
             case "gemini_model" -> config.geminiModel = normalizeModelValue((String) draft);
             case "anthropic_key" -> config.anthropicApiKey = (String) draft;
@@ -2061,6 +2071,34 @@ function jsonResponse(data) {
                 return CHAT_COMPLETIONS;
             }
             return OPEN_RESPONSES;
+        }
+    }
+
+    private enum OpenAiCompatibleReasoningOption {
+        AUTO(""),
+        NONE("none"),
+        LOW("low"),
+        MEDIUM("medium"),
+        HIGH("high");
+
+        private final String id;
+
+        OpenAiCompatibleReasoningOption(String id) {
+            this.id = id;
+        }
+
+        private String id() {
+            return id;
+        }
+
+        private static OpenAiCompatibleReasoningOption fromConfigValue(String value) {
+            return switch (ChatglotConfig.normalizeCompatibleReasoningEffort(value)) {
+                case "none" -> NONE;
+                case "low" -> LOW;
+                case "medium" -> MEDIUM;
+                case "high" -> HIGH;
+                default -> AUTO;
+            };
         }
     }
 

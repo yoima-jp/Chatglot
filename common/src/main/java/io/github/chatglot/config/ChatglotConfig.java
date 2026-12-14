@@ -71,6 +71,11 @@ public class ChatglotConfig {
     public String openaiCompatibleProtocol = OPENAI_COMPATIBLE_PROTOCOL_OPEN_RESPONSES;
     public String openaiCompatibleApiKey = "";
     public String openaiCompatibleModel = "";
+    /**
+     * Optional OpenAI-style reasoning effort for the compatible API. Blank sends nothing; "none" asks
+     * providers that support it (for example DeepSeek) to answer without thinking, which cuts latency.
+     */
+    public String openaiCompatibleReasoningEffort = "";
 
     public String geminiApiKey = "";
     public String geminiModel = GEMINI_DEFAULT_MODEL;
@@ -148,6 +153,7 @@ public class ChatglotConfig {
         copy.openaiCompatibleProtocol = openaiCompatibleProtocol;
         copy.openaiCompatibleApiKey = openaiCompatibleApiKey;
         copy.openaiCompatibleModel = openaiCompatibleModel;
+        copy.openaiCompatibleReasoningEffort = openaiCompatibleReasoningEffort;
         copy.geminiApiKey = geminiApiKey;
         copy.geminiModel = geminiModel;
         copy.voiceCaptionsEnabled = voiceCaptionsEnabled;
@@ -220,6 +226,7 @@ public class ChatglotConfig {
         openaiCompatibleProtocol = other.openaiCompatibleProtocol;
         openaiCompatibleApiKey = other.openaiCompatibleApiKey;
         openaiCompatibleModel = other.openaiCompatibleModel;
+        openaiCompatibleReasoningEffort = other.openaiCompatibleReasoningEffort;
         geminiApiKey = other.geminiApiKey;
         geminiModel = other.geminiModel;
         voiceCaptionsEnabled = other.voiceCaptionsEnabled;
@@ -278,6 +285,22 @@ public class ChatglotConfig {
             case CODEX_REASONING_EFFORT_HIGH -> CODEX_REASONING_EFFORT_HIGH;
             case CODEX_REASONING_EFFORT_EXTRA_HIGH, "extra high", "extra_high", "extra-high", "extrahigh" -> CODEX_REASONING_EFFORT_EXTRA_HIGH;
             default -> CODEX_REASONING_EFFORT_LOW;
+        };
+    }
+
+    /**
+     * Keeps a compatible-API reasoning effort only when it is an OpenAI-style word this mod is willing to
+     * forward. Anything else becomes blank, which means "do not send the field at all".
+     */
+    public static String normalizeCompatibleReasoningEffort(String effort) {
+        if (effort == null) {
+            return "";
+        }
+
+        return switch (effort.trim().toLowerCase(Locale.ROOT)) {
+            case "none", "minimal", "low", "medium", "high", "xhigh" -> effort.trim().toLowerCase(Locale.ROOT);
+            case "false", "off", "disabled", "no" -> "none";
+            default -> "";
         };
     }
 
@@ -403,6 +426,7 @@ public class ChatglotConfig {
         }
         openaiCompatibleApiKey = openaiCompatibleApiKey.trim();
         openaiCompatibleModel = openaiCompatibleModel.trim();
+        openaiCompatibleReasoningEffort = normalizeCompatibleReasoningEffort(openaiCompatibleReasoningEffort);
 
         if (geminiApiKey == null) {
             geminiApiKey = "";

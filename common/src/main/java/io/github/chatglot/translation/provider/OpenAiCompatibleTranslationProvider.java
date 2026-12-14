@@ -37,8 +37,8 @@ public final class OpenAiCompatibleTranslationProvider implements TranslationPro
             chatCompletions ? "chat/completions" : "responses"
         );
         JsonObject payload = chatCompletions
-            ? buildChatCompletionsPayload(request, model)
-            : buildOpenResponsesPayload(request, model);
+            ? buildChatCompletionsPayload(request, model, config.openaiCompatibleReasoningEffort)
+            : buildOpenResponsesPayload(request, model, config.openaiCompatibleReasoningEffort);
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint)
             .timeout(Duration.ofSeconds(config.requestTimeoutSeconds))
@@ -65,21 +65,42 @@ public final class OpenAiCompatibleTranslationProvider implements TranslationPro
         }
     }
 
-    private static JsonObject buildOpenResponsesPayload(TranslationRequest request, String model) {
+    private static JsonObject buildOpenResponsesPayload(
+        TranslationRequest request,
+        String model,
+        String reasoningEffort
+    ) {
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         payload.addProperty("instructions", SYSTEM_PROMPT);
         payload.addProperty("input", TranslationPromptBuilder.buildStandardPrompt(request));
+        if (reasoningEffort != null && !reasoningEffort.isBlank()) {
+            // OpenResponses is the default protocol, so the effort selector must work here too, not only
+            // for Chat Completions. This format nests the value as reasoning.effort instead of the flat
+            // reasoning_effort used by Chat Completions.
+            JsonObject reasoning = new JsonObject();
+            reasoning.addProperty("effort", reasoningEffort.trim());
+            payload.add("reasoning", reasoning);
+        }
         return payload;
     }
 
-    private static JsonObject buildChatCompletionsPayload(TranslationRequest request, String model) {
+    private static JsonObject buildChatCompletionsPayload(
+        TranslationRequest request,
+        String model,
+        String reasoningEffort
+    ) {
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         JsonArray messages = new JsonArray();
         messages.add(message("system", SYSTEM_PROMPT));
         messages.add(message("user", TranslationPromptBuilder.buildStandardPrompt(request)));
         payload.add("messages", messages);
+        if (reasoningEffort != null && !reasoningEffort.isBlank()) {
+            // Short prompts like chat lines do not need extended thinking; "none" lets providers such as
+            // DeepSeek answer immediately. Blank config means the field is omitted entirely.
+            payload.addProperty("reasoning_effort", reasoningEffort.trim());
+        }
         return payload;
     }
 
